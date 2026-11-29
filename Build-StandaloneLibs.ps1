@@ -4,11 +4,27 @@
     Works 100% out-of-the-box on any clean git clone without hardcoded machine paths.
 #>
 param(
-    [string]$ReleaseBootstrapUrl = "https://github.com/orval66666-source/myasus-gemini-benefit-tool/releases/download/v1.0.0/GeminiBenefitTool_Portable_x64.zip"
+    [string]$ReleaseBootstrapUrl = "https://github.com/orval66666-source/myasus-gemini-benefit-tool/releases/download/v1.0.0/GeminiBenefitTool_Portable_x64.zip",
+    [switch]$ForceReleaseBootstrap
 )
 
 $ErrorActionPreference = 'Stop'
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+
+# ---------------------------------------------------------------------------
+# Step 0: Zero-Environment SDK Auto-Install (if machine has no .NET SDK / NetFX 4.8 DevPack)
+# ---------------------------------------------------------------------------
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    Write-Host "=== [Env 1/2] Installing Microsoft .NET 8 SDK via winget ===" -ForegroundColor Yellow
+    winget install --id Microsoft.DotNet.SDK.8 -e --accept-source-agreements --accept-package-agreements
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+}
+
+$net48Ref = "C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\mscorlib.dll"
+if (-not (Test-Path $net48Ref)) {
+    Write-Host "=== [Env 2/2] Installing .NET Framework 4.8 Developer Pack via winget ===" -ForegroundColor Yellow
+    winget install --id Microsoft.DotNet.Framework.DeveloperPack_4 -e --accept-source-agreements --accept-package-agreements
+}
 
 $projRoot   = $PSScriptRoot
 $rawDir     = Join-Path $projRoot "lib_raw"
@@ -47,15 +63,17 @@ if (-not (Test-Path (Join-Path $rawDir "AsusAPI.dll"))) {
     Write-Host "=== [Bootstrap] Searching for official MyASUS runtime dependencies ===" -ForegroundColor Cyan
 
     # Tier 1: Installed Microsoft Store MyASUS package on current Windows machine
-    $storePkg = Get-AppxPackage -Name "B9ECED6F.ASUSPCAssistant" -ErrorAction SilentlyContinue | Select-Object -First 1
     $candidateRoots = @()
-    if ($storePkg -and (Test-Path $storePkg.InstallLocation)) {
-        $candidateRoots += $storePkg.InstallLocation
-    }
-    # Tier 2: Sibling or local unpacked directory if present
-    $siblingUnpacked = Join-Path (Split-Path $projRoot -Parent) "myasus-lab\02_x64_unpacked"
-    if (Test-Path $siblingUnpacked) {
-        $candidateRoots += $siblingUnpacked
+    if (-not $ForceReleaseBootstrap) {
+        $storePkg = Get-AppxPackage -Name "B9ECED6F.ASUSPCAssistant" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($storePkg -and (Test-Path $storePkg.InstallLocation)) {
+            $candidateRoots += $storePkg.InstallLocation
+        }
+        # Tier 2: Sibling or local unpacked directory if present
+        $siblingUnpacked = Join-Path (Split-Path $projRoot -Parent) "myasus-lab\02_x64_unpacked"
+        if (Test-Path $siblingUnpacked) {
+            $candidateRoots += $siblingUnpacked
+        }
     }
 
     $copiedFromLocal = $false
