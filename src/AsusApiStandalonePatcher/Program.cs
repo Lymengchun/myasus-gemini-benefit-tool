@@ -409,14 +409,7 @@ internal static class Program
         var commonRedeemType = module.GetType("AsusApi.Api.Redeem.CommonRedeem")
             ?? throw new InvalidOperationException("CommonRedeem not found.");
         commonRedeemType.IsPublic = true;
-
-        var getSysIdMethod = commonRedeemType.Methods.FirstOrDefault(m => m.Name == "GetSystemId" && m.Parameters.Count == 0);
-        if (getSysIdMethod != null)
-        {
-            ReplaceBodyWithStringConst(getSysIdMethod, "");
-            Console.WriteLine("  Patched CommonRedeem::GetSystemId() with clean empty fallback for non-MSIX execution");
-        }
-        Console.WriteLine("  Exposed LoginData.Ticket/CusID, MemberToken, and CommonRedeem as public");
+        Console.WriteLine("  Exposed LoginData.Ticket/CusID, MemberToken, and CommonRedeem as public (kept original GetSystemId intact)");
 
         // 6. Short-circuit CommonRedeem.GetMemberToken() when StandaloneRuntime.CachedMemberToken is populated
         {

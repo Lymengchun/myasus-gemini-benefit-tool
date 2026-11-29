@@ -162,7 +162,7 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="设备序列号 (SN，自动转大写):" FontSize="12" Foreground="#94A3B8" Margin="0,0,0,4"/>
-                            <TextBox x:Name="SnTextBox" Style="{StaticResource FieldBox}" CharacterCasing="Upper" MaxLength="20"/>
+                            <TextBox x:Name="SnTextBox" Style="{StaticResource FieldBox}" CharacterCasing="Upper" MaxLength="20" TextChanged="SnTextBox_TextChanged"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="标准机型 (留空自动反查):" FontSize="12" Foreground="#94A3B8" Margin="0,0,0,4"/>
@@ -271,7 +271,7 @@
 
                     <StackPanel Grid.Column="0">
                         <TextBlock Text="机身 4 位校验码 (CN):" FontSize="12" Foreground="#94A3B8" Margin="0,0,0,4"/>
-                        <TextBox x:Name="CnTextBox" Style="{StaticResource FieldBox}" CharacterCasing="Upper" MaxLength="8"/>
+                        <TextBox x:Name="CnTextBox" Style="{StaticResource FieldBox}" CharacterCasing="Upper" MaxLength="8" TextChanged="CnTextBox_TextChanged"/>
                     </StackPanel>
 
                     <Button x:Name="RedeemBtn"

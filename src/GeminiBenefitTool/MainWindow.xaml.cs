@@ -23,6 +23,7 @@ namespace GeminiBenefitTool
         private SavedSsoSession _currentSession;
         private readonly Dictionary<string, JObject> _snProductInfoCache = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
         private string _detectedEventKey = "Gemini_AI_Pro";
+        private string _lastCheckedSn = string.Empty;
         private readonly DispatcherTimer _statusTimer;
         private System.Threading.CancellationTokenSource _snipeCts;
         private bool _isUiInitialized;
@@ -176,10 +177,43 @@ namespace GeminiBenefitTool
             return string.Empty;
         }
 
+        private void ClearRedeemUrlDisplay()
+        {
+            if (!_isUiInitialized) return;
+            RedeemUrlBox.Text = string.Empty;
+            CopyUrlBtn.IsEnabled = false;
+            OpenBrowserBtn.IsEnabled = false;
+        }
+
+        private void SnTextBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (!_isUiInitialized) return;
+            string curSn = (SnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
+            if (!string.Equals(curSn, _lastCheckedSn, StringComparison.OrdinalIgnoreCase))
+            {
+                ModelTextBox.Text = string.Empty;
+                ResolvedOwnerHint.Text = "关联机型/注册状态将在查询后自动同步";
+                SetEligibilityBadge("待查询", Color.FromRgb(30, 41, 59), Color.FromRgb(148, 163, 184));
+                ClearRedeemUrlDisplay();
+            }
+        }
+
+        private void CnTextBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (!_isUiInitialized) return;
+            string curSn = (SnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
+            if (!string.Equals(curSn, _lastCheckedSn, StringComparison.OrdinalIgnoreCase))
+            {
+                ClearRedeemUrlDisplay();
+            }
+        }
+
         private async void CheckEligibilityBtn_Click(object sender, RoutedEventArgs e)
         {
             string cleanSn = (SnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
+            _lastCheckedSn = cleanSn;
             SnTextBox.Text = cleanSn;
+            ClearRedeemUrlDisplay();
 
             if (cleanSn.Length < 10)
             {
@@ -242,6 +276,10 @@ namespace GeminiBenefitTool
                         RedeemUrlBox.Text = existingUrl;
                         CopyUrlBtn.IsEnabled = true;
                         OpenBrowserBtn.IsEnabled = true;
+                    }
+                    else
+                    {
+                        ClearRedeemUrlDisplay();
                     }
 
                     if (redeemState == 1)
@@ -417,7 +455,7 @@ namespace GeminiBenefitTool
             var ct = _snipeCts.Token;
             AutoSnipeBtn.Content = "⏹ 停止蹲点";
 
-            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时保持 0 请求静默对齐 :04:55/:34:55 窗口；拿到 300s 真 JWT 后每 2.5s 高频冲刺并遍历 3 种 CusID 模式...");
+            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时保持 0 请求静默对齐 :04:55/:34:55 窗口；拿到 300s 真 JWT 后每 4.2s 冲刺（当前登录账号 CusID 单模式）...");
 
             // Only fire immediately if we already hold a valid 300s JWT (avoid wasting a 429 hit outside the :05/:35 window!)
             if (_currentSession != null && LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket) != null)
