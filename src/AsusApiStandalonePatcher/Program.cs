@@ -8,12 +8,12 @@ internal static class Program
     {
         string projRoot = args.Length > 0
             ? Path.GetFullPath(args[0])
-            : @"D:\Antigravity\projects\myasus-gemini-tool";
+            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
 
         string rawDir = Path.Combine(projRoot, "lib_raw");
         string outDir = Path.Combine(projRoot, "lib_patched");
-        string preloadSearch = @"D:\Antigravity\projects\myasus-lab\02_x64_unpacked\ModuleDll\Preload";
-        string myasusSearch  = @"D:\Antigravity\projects\myasus-lab\02_x64_unpacked\MyASUS";
+        string extraSearch1 = args.Length > 1 ? args[1] : rawDir;
+        string extraSearch2 = args.Length > 2 ? args[2] : outDir;
 
         Directory.CreateDirectory(outDir);
 
@@ -21,13 +21,13 @@ internal static class Program
         PatchAsusSso(
             Path.Combine(rawDir, "AsusSSO.dll"),
             Path.Combine(outDir, "AsusSSO.dll"),
-            rawDir, preloadSearch, myasusSearch);
+            rawDir, outDir, extraSearch1, extraSearch2);
 
         Console.WriteLine("=== [2/2] Patching AsusAPI.dll for Standalone Non-UWP Execution ===");
         PatchAsusApi(
             Path.Combine(rawDir, "AsusAPI.dll"),
             Path.Combine(outDir, "AsusAPI.dll"),
-            outDir, rawDir, preloadSearch, myasusSearch);
+            outDir, rawDir, extraSearch1, extraSearch2);
 
         Console.WriteLine("=== Standalone IL Preprocessing Completed Successfully ===");
         return 0;
@@ -117,6 +117,18 @@ internal static class Program
         using var resolver = CreateResolver(searchDirs);
         using var asm = AssemblyDefinition.ReadAssembly(inputPath, new ReaderParameters { AssemblyResolver = resolver });
         var module = asm.MainModule;
+
+        var wsHelperCheck = module.GetType("AsusMemberCenterModel.ASUSWebServiceAPI.WebServiceHelper");
+        if (wsHelperCheck != null && wsHelperCheck.IsPublic)
+        {
+            Console.WriteLine("  Input AsusSSO.dll is already standalone-patched (idempotent skip).");
+            AssertZeroCoreLibLeak(module, "AsusSSO.dll");
+            if (!string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(inputPath, outputPath, overwrite: true);
+            }
+            return;
+        }
 
         // 1. Redirect FileLogger3.GetLocalDataPath() away from ApplicationData.Current.LocalFolder
         var fl3 = module.GetType("AsusMemberCenterModel.UtilsAPI.FileLogger3")
@@ -269,6 +281,19 @@ internal static class Program
         using var resolver = CreateResolver(searchDirs);
         using var asm = AssemblyDefinition.ReadAssembly(inputPath, new ReaderParameters { AssemblyResolver = resolver });
         var module = asm.MainModule;
+
+        // Idempotency guard: if input AsusAPI.dll was already preprocessed (e.g. bootstrapped from GitHub Release), copy directly
+        if (module.GetType("AsusApi.StandaloneRuntime") != null)
+        {
+            Console.WriteLine("  Input AsusAPI.dll already contains AsusApi.StandaloneRuntime (idempotent skip).");
+            AssertZeroCoreLibLeak(module, "AsusAPI.dll");
+            if (!string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+            {
+                File.Copy(inputPath, outputPath, overwrite: true);
+            }
+            return;
+        }
+
         var mscorlib = GetMscorlib(module);
 
         var objType = module.TypeSystem.Object;

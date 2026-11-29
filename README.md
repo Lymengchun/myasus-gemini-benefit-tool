@@ -56,18 +56,16 @@ myasus-gemini-tool/
    - **第二步**：点击 **「② 官方网页登录」**，在弹窗内登录华硕官方账号（登录态自动通过 DPAPI 加密保存）。
    - **第三步**：输入机身底壳标签上的 4 位校验码（`CN`），点击 **「③ 提交兑换并提取链接」**，成功后直接复制或一键在浏览器打开 `https://one.google.com/offer/...` 激活链接。
 
-### 方式二：从源码自行编译
-**前置条件**：Windows 10/11 (x64)、[.NET 8.0+ SDK](https://dotnet.microsoft.com/download)、.NET Framework 4.8 Developer Pack，以及本机已安装微软商店版 MyASUS（或已解包的官方 `ModuleDll\Preload` 运行库放入 `lib_raw\`）。
+### 方式二：从源码一键自举编译（支持任意无 MyASUS 裸机 `git clone` 直接构建）
+**前置条件**：Windows 10/11 (x64)、[.NET 8.0+ SDK](https://dotnet.microsoft.com/download) 与 .NET Framework 4.8 Developer Pack。
+> 构建脚本内置 **3 级全自动依赖自举**：优先从本机已安装的微软商店版 MyASUS 提取原始通信 DLL；若在未安装 MyASUS 的全新电脑上克隆仓库，脚本会自动从本仓库 GitHub Release 拉取基础运行库完成预处理、编译、自检与打包，**零硬编码路径、零手工拷文件**。
 
 ```powershell
-# 1. 运行 Mono.Cecil 预处理器生成去容器化通信库并通过 PEVerify 校验
+git clone https://github.com/orval66666-source/myasus-gemini-benefit-tool.git
+cd myasus-gemini-benefit-tool
+
+# 一键执行：依赖自举 -> Mono.Cecil 去容器化预处理 -> (可选) PEVerify 校验 -> 编译 WPF 客户端 -> --selftest 自检 -> 打包 dist/
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Build-StandaloneLibs.ps1
-
-# 2. 编译独立 WPF 桌面工具
-dotnet build .\src\GeminiBenefitTool\GeminiBenefitTool.csproj -c Release
-
-# 3. 运行无头协议与沙盒解耦自检
-.\src\GeminiBenefitTool\bin\Release\net48\GeminiBenefitTool.exe --selftest
 ```
 
 ---

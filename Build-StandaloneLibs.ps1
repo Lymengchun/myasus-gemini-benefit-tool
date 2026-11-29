@@ -1,28 +1,179 @@
+<#
+.SYNOPSIS
+    End-to-end self-contained build, IL preprocessing, PEVerify check, self-test, and portable packaging script.
+    Works 100% out-of-the-box on any clean git clone without hardcoded machine paths.
+#>
+param(
+    [string]$ReleaseBootstrapUrl = "https://github.com/orval66666-source/myasus-gemini-benefit-tool/releases/download/v1.0.0/GeminiBenefitTool_Portable_x64.zip"
+)
+
 $ErrorActionPreference = 'Stop'
-$projRoot = 'D:\Antigravity\projects\myasus-gemini-tool'
+[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
 
-dotnet run --project "$projRoot\src\AsusApiStandalonePatcher\AsusApiStandalonePatcher.csproj" -c Release -- $projRoot
-if ($LASTEXITCODE -ne 0) { throw "Adapter build failed: $LASTEXITCODE" }
+$projRoot   = $PSScriptRoot
+$rawDir     = Join-Path $projRoot "lib_raw"
+$patchedDir = Join-Path $projRoot "lib_patched"
+$distAppDir = Join-Path $projRoot "dist\GeminiBenefitTool"
 
-$peverify = 'C:\Program Files (x86)\Microsoft SDKs\Windows\v10.0A\bin\NETFX 4.8 Tools\x64\PEVerify.exe'
-$verifyDir = "$projRoot\scratch_verify"
-if (Test-Path $verifyDir) { Remove-Item -Recurse -Force $verifyDir }
-New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+New-Item -ItemType Directory -Force -Path $rawDir, $patchedDir, $distAppDir | Out-Null
 
-Copy-Item 'D:\Antigravity\projects\myasus-lab\02_x64_unpacked\MyASUS\*.dll' -Destination $verifyDir -Force
-Copy-Item 'D:\Antigravity\projects\myasus-lab\02_x64_unpacked\ModuleDll\Preload\*.dll' -Destination $verifyDir -Force
-Copy-Item "$projRoot\lib_patched\AsusSSO.dll" -Destination $verifyDir -Force
-Copy-Item "$projRoot\lib_patched\AsusAPI.dll" -Destination $verifyDir -Force
+$requiredDlls = @(
+    'AsusAPI.dll',
+    'AsusSSO.dll',
+    'BouncyCastle.Cryptography.dll',
+    'Newtonsoft.Json.dll',
+    'Microsoft.Web.WebView2.Core.dll',
+    'Microsoft.Web.WebView2.Wpf.dll',
+    'Microsoft.Web.WebView2.WinForms.dll',
+    'WebView2Loader.dll',
+    'System.Text.Json.dll',
+    'System.Memory.dll',
+    'System.Buffers.dll',
+    'System.Runtime.CompilerServices.Unsafe.dll',
+    'System.Text.Encodings.Web.dll',
+    'System.Threading.Tasks.Extensions.dll',
+    'Microsoft.Bcl.AsyncInterfaces.dll',
+    'System.Numerics.Vectors.dll',
+    'System.ValueTuple.dll'
+)
 
-& $peverify "$verifyDir\AsusSSO.dll" /IL /MD /NOLOGO
-$rcSso = $LASTEXITCODE
+# ---------------------------------------------------------------------------
+# Step 1: 4-Tier Automatic Runtime Dependency Bootstrap (Zero Hardcoded Paths)
+# ---------------------------------------------------------------------------
+$extraPreloadDir = $rawDir
+$extraMyAsusDir  = $rawDir
 
-# AsusAPI references MyASUS's newer System.IdentityModel.Tokens.Jwt 8.19.2.0
-Copy-Item 'D:\Antigravity\projects\myasus-lab\02_x64_unpacked\MyASUS\System.IdentityModel.Tokens.Jwt.dll' -Destination $verifyDir -Force
-Copy-Item 'D:\Antigravity\projects\myasus-lab\02_x64_unpacked\MyASUS\Microsoft.IdentityModel.*.dll' -Destination $verifyDir -Force
-& $peverify "$verifyDir\AsusAPI.dll" /IL /MD /NOLOGO
-$rcApi = $LASTEXITCODE
+if (-not (Test-Path (Join-Path $rawDir "AsusAPI.dll"))) {
+    Write-Host "=== [Bootstrap] Searching for official MyASUS runtime dependencies ===" -ForegroundColor Cyan
 
-Remove-Item -Recurse -Force $verifyDir
-Write-Host "PEVERIFY_RESULT: AsusSSO=$rcSso AsusAPI=$rcApi"
-if ($rcSso -ne 0 -or $rcApi -ne 0) { throw "PEVerify returned non-zero!" }
+    # Tier 1: Installed Microsoft Store MyASUS package on current Windows machine
+    $storePkg = Get-AppxPackage -Name "B9ECED6F.ASUSPCAssistant" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $candidateRoots = @()
+    if ($storePkg -and (Test-Path $storePkg.InstallLocation)) {
+        $candidateRoots += $storePkg.InstallLocation
+    }
+    # Tier 2: Sibling or local unpacked directory if present
+    $siblingUnpacked = Join-Path (Split-Path $projRoot -Parent) "myasus-lab\02_x64_unpacked"
+    if (Test-Path $siblingUnpacked) {
+        $candidateRoots += $siblingUnpacked
+    }
+
+    $copiedFromLocal = $false
+    foreach ($root in $candidateRoots) {
+        $pDir = Join-Path $root "ModuleDll\Preload"
+        $mDir = Join-Path $root "MyASUS"
+        if (Test-Path (Join-Path $pDir "AsusAPI.dll")) {
+            Write-Host "  Found local MyASUS package at: $root"
+            $extraPreloadDir = $pDir
+            $extraMyAsusDir  = $mDir
+            foreach ($name in $requiredDlls) {
+                $src = Join-Path $pDir $name
+                if (-not (Test-Path $src)) { $src = Join-Path $mDir $name }
+                if (Test-Path $src) {
+                    Copy-Item -Path $src -Destination (Join-Path $rawDir $name) -Force
+                    if ($name -notin @('AsusAPI.dll', 'AsusSSO.dll')) {
+                        Copy-Item -Path $src -Destination (Join-Path $patchedDir $name) -Force
+                    }
+                }
+            }
+            $copiedFromLocal = $true
+            break
+        }
+    }
+
+    # Tier 3: Automatic download from this repository's GitHub Release asset on a clean non-ASUS PC
+    if (-not $copiedFromLocal) {
+        Write-Host "  No local MyASUS installation found. Bootstrapping runtime libraries from GitHub Release..." -ForegroundColor Yellow
+        $tmpZip = Join-Path $projRoot "scratch_bootstrap.zip"
+        $tmpExt = Join-Path $projRoot "scratch_bootstrap_ext"
+        if (Test-Path $tmpExt) { Remove-Item -Recurse -Force $tmpExt }
+        Invoke-WebRequest -Uri $ReleaseBootstrapUrl -OutFile $tmpZip -UseBasicParsing
+        Expand-Archive -Path $tmpZip -DestinationPath $tmpExt -Force
+        Get-ChildItem $tmpExt -Filter "*.dll" | ForEach-Object {
+            Copy-Item -Path $_.FullName -Destination (Join-Path $rawDir $_.Name) -Force
+            Copy-Item -Path $_.FullName -Destination (Join-Path $patchedDir $_.Name) -Force
+        }
+        Remove-Item -Force $tmpZip -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $tmpExt -ErrorAction SilentlyContinue
+        Write-Host "  Successfully bootstrapped runtime DLLs from GitHub Release." -ForegroundColor Green
+    }
+} else {
+    # Ensure non-patched support DLLs are mirrored in lib_patched
+    foreach ($name in $requiredDlls) {
+        $rawFile = Join-Path $rawDir $name
+        $patFile = Join-Path $patchedDir $name
+        if ((Test-Path $rawFile) -and ($name -notin @('AsusAPI.dll', 'AsusSSO.dll')) -and (-not (Test-Path $patFile))) {
+            Copy-Item -Path $rawFile -Destination $patFile -Force
+        }
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Step 2: Run Mono.Cecil Standalone Preprocessor
+# ---------------------------------------------------------------------------
+Write-Host "`n=== [Build 1/3] Running Mono.Cecil Standalone Preprocessor ===" -ForegroundColor Cyan
+dotnet run --project "$projRoot\src\AsusApiStandalonePatcher\AsusApiStandalonePatcher.csproj" -c Release -- $projRoot $extraPreloadDir $extraMyAsusDir
+if ($LASTEXITCODE -ne 0) { throw "AsusApiStandalonePatcher failed with exit code: $LASTEXITCODE" }
+
+# ---------------------------------------------------------------------------
+# Step 3: Optional PEVerify Static Verification (if .NETFX 4.8 SDK is installed)
+# ---------------------------------------------------------------------------
+$peverifyItem = Get-ChildItem 'C:\Program Files (x86)\Microsoft SDKs\Windows\v10.0A\bin\*\PEVerify.exe' -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match 'x64' } |
+    Sort-Object FullName -Descending |
+    Select-Object -First 1
+
+if ($peverifyItem -and (Test-Path (Join-Path $extraMyAsusDir "System.IdentityModel.Tokens.Jwt.dll"))) {
+    Write-Host "`n=== [Build 2/3] Running PEVerify /IL /MD Static Verification ===" -ForegroundColor Cyan
+    $peverify = $peverifyItem.FullName
+    $verifyDir = Join-Path $projRoot "scratch_verify"
+    if (Test-Path $verifyDir) { Remove-Item -Recurse -Force $verifyDir }
+    New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+
+    Copy-Item "$extraMyAsusDir\*.dll" -Destination $verifyDir -Force -ErrorAction SilentlyContinue
+    Copy-Item "$extraPreloadDir\*.dll" -Destination $verifyDir -Force -ErrorAction SilentlyContinue
+    Copy-Item "$patchedDir\*.dll" -Destination $verifyDir -Force
+
+    & $peverify "$verifyDir\AsusSSO.dll" /IL /MD /NOLOGO
+    $rcSso = $LASTEXITCODE
+
+    Copy-Item "$extraMyAsusDir\System.IdentityModel.Tokens.Jwt.dll" -Destination $verifyDir -Force -ErrorAction SilentlyContinue
+    Copy-Item "$extraMyAsusDir\Microsoft.IdentityModel.*.dll" -Destination $verifyDir -Force -ErrorAction SilentlyContinue
+    & $peverify "$verifyDir\AsusAPI.dll" /IL /MD /NOLOGO
+    $rcApi = $LASTEXITCODE
+
+    Remove-Item -Recurse -Force $verifyDir
+    Write-Host "PEVERIFY_RESULT: AsusSSO=$rcSso AsusAPI=$rcApi"
+    if ($rcSso -ne 0 -or $rcApi -ne 0) { throw "PEVerify returned non-zero!" }
+}
+
+# ---------------------------------------------------------------------------
+# Step 4: Build WPF Desktop Tool, Run SelfTest, and Package dist/
+# ---------------------------------------------------------------------------
+Write-Host "`n=== [Build 3/3] Compiling GeminiBenefitTool.exe & Packaging Portable Release ===" -ForegroundColor Cyan
+dotnet build "$projRoot\src\GeminiBenefitTool\GeminiBenefitTool.csproj" -c Release
+if ($LASTEXITCODE -ne 0) { throw "WPF GeminiBenefitTool build failed: $LASTEXITCODE" }
+
+$binDir = Join-Path $projRoot "src\GeminiBenefitTool\bin\Release\net48"
+Get-ChildItem $binDir -File | Where-Object { $_.Extension -in @('.exe', '.dll', '.config') } | Copy-Item -Destination $distAppDir -Force
+
+$p = Start-Process -FilePath "$distAppDir\GeminiBenefitTool.exe" -ArgumentList '--selftest' -WorkingDirectory $distAppDir -Wait -PassThru -NoNewWindow
+if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
+Write-Host "SELFTEST_STATUS=PASS (ExitCode=0)" -ForegroundColor Green
+
+# Package clean portable ZIP (excluding runtime data/ folder)
+$stageZip = Join-Path $projRoot "scratch_zip_stage"
+if (Test-Path $stageZip) { Remove-Item -Recurse -Force $stageZip }
+New-Item -ItemType Directory -Force -Path $stageZip | Out-Null
+Get-ChildItem $distAppDir -File | Where-Object { $_.Extension -in @('.exe', '.dll', '.config') } | Copy-Item -Destination $stageZip -Force
+
+$zipOut = Join-Path $projRoot "dist\GeminiBenefitTool_Portable_x64.zip"
+if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
+Compress-Archive -Path "$stageZip\*" -DestinationPath $zipOut -Force
+Remove-Item -Recurse -Force $stageZip
+
+Write-Host "`n==================================================================" -ForegroundColor Green
+Write-Host "Build & Portable Packaging Succeeded!" -ForegroundColor Green
+Write-Host "Executable : $distAppDir\GeminiBenefitTool.exe" -ForegroundColor Green
+Write-Host "Archive    : $zipOut ($(([Math]::Round((Get-Item $zipOut).Length / 1MB, 2))) MB)" -ForegroundColor Green
+Write-Host "==================================================================" -ForegroundColor Green
