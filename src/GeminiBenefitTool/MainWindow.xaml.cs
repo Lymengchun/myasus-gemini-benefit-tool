@@ -442,9 +442,9 @@ namespace GeminiBenefitTool
 
                     if (hasLiveJwt)
                     {
-                        // CRITICAL FIX: While holding a live 300s JWT, sprint CommonRedeem every ~2.6s so we never sleep past its 5-minute lifetime!
-                        int sprintMs = 2400 + rng.Next(0, 600);
-                        AppendLog($"[JWT 有效期内高频冲刺] {sprintMs / 1000.0:F1} 秒后继续请求 CommonRedeem...");
+                        // Proven optimal cadence from 06:07 live test: 4.2s single-mode interval pierces 429 cleanly without triggering per-IP "Too many requests"
+                        int sprintMs = 4000 + rng.Next(0, 600);
+                        AppendLog($"[JWT 有效期内冲刺] {sprintMs / 1000.0:F1} 秒后继续请求 CommonRedeem...");
                         await Task.Delay(sprintMs, ct);
                     }
                     else
@@ -535,19 +535,16 @@ namespace GeminiBenefitTool
                     return false;
                 }
 
-                // Populate LoginData context and prepare multi-mode fallback in case server requires SessionCusId vs RegCusId
-                JObject prodInfo = await GetOrFetchProductInfoAsync(cleanSn);
-                string productCusId = prodInfo?["cus_id"]?.ToString()?.Trim() ?? string.Empty;
-                string productLogin = prodInfo?["login"]?.ToString()?.Trim() ?? string.Empty;
-                string sessionCusId = _currentSession.CusId ?? string.Empty;
-                string sessionEmail = _currentSession.Email ?? string.Empty;
-
+                // Populate LoginData context: A/B live test at 06:07:08 vs 06:07:14 proved CusID MUST be session's own CusId
+                // (Passing productCusId causes immediate Result=99 and wastes rate-limit quota!)
                 var loginData = LoginData.GetInstance();
                 loginData.Ticket = _currentSession.Ticket;
+                loginData.CusID = _currentSession.CusId ?? string.Empty;
                 if (loginData.userData == null)
                 {
                     loginData.userData = new UserData();
                 }
+                loginData.userData.Email = _currentSession.Email ?? string.Empty;
 
                 // Step A: Reuse live 300s DPAPI cached MemberToken or perform single-shot fetch
                 string memberToken = null;
@@ -579,57 +576,17 @@ namespace GeminiBenefitTool
                     AppendLog($"成功获取 MemberToken JWT 并已加密缓存至磁盘（服务端真实有效期至 {expHint}）。");
                 }
 
-                // Step B: Inject cached token & submit redemption across candidate CusID/Email modes when piercing 429
+                // Step B: Single-shot CommonRedeem with session's own CusID (zero wasted retries on Result=99)
                 string targetEventKey = string.IsNullOrWhiteSpace(_detectedEventKey) ? "Gemini_AI_Pro" : _detectedEventKey;
                 StandaloneRuntime.CachedMemberToken = memberToken;
 
-                var candidateModes = new List<Tuple<string, string, string>>();
-                if (!string.IsNullOrWhiteSpace(sessionCusId))
-                {
-                    candidateModes.Add(Tuple.Create(sessionCusId, sessionEmail, "当前登录账号CusID"));
-                }
-                if (!string.IsNullOrWhiteSpace(productCusId) && !string.Equals(productCusId, sessionCusId, StringComparison.OrdinalIgnoreCase))
-                {
-                    candidateModes.Add(Tuple.Create(productCusId, sessionEmail, "设备登记CusID+当前邮箱"));
-                    if (!string.IsNullOrWhiteSpace(productLogin) && productLogin.Contains("@") && !string.Equals(productLogin, sessionEmail, StringComparison.OrdinalIgnoreCase))
-                    {
-                        candidateModes.Add(Tuple.Create(productCusId, productLogin, "设备登记CusID+登记邮箱"));
-                    }
-                }
-                if (candidateModes.Count == 0)
-                {
-                    candidateModes.Add(Tuple.Create(productCusId, sessionEmail, "默认模式"));
-                }
+                AppendLog($"正在提交兑换请求 QueryCommonRedeem (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event={targetEventKey})...");
+                JObject redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, targetEventKey, cleanCn);
+                AppendLog("服务端解密原始响应: " + (redeemResp != null ? redeemResp.ToString(Newtonsoft.Json.Formatting.None) : "null"));
 
-                JObject redeemResp = null;
-                int result = -999;
-                string redeemCodeUrl = string.Empty;
-                string errText = string.Empty;
-
-                for (int mIdx = 0; mIdx < candidateModes.Count; mIdx++)
-                {
-                    var mode = candidateModes[mIdx];
-                    loginData.CusID = mode.Item1;
-                    loginData.userData.Email = mode.Item2;
-
-                    AppendLog($"正在提交兑换请求 QueryCommonRedeem [{mode.Item3}] (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event={targetEventKey})...");
-                    redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, targetEventKey, cleanCn);
-                    AppendLog($"服务端解密原始响应 [{mode.Item3}]: " + (redeemResp != null ? redeemResp.ToString(Newtonsoft.Json.Formatting.None) : "null"));
-
-                    result = redeemResp?["Result"]?.Value<int>() ?? -999;
-                    redeemCodeUrl = redeemResp?["RedeemCode"]?.ToString() ?? string.Empty;
-                    errText = redeemResp?["Exception"]?.ToString() ?? string.Empty;
-
-                    if (result == 1 && !string.IsNullOrWhiteSpace(redeemCodeUrl))
-                    {
-                        break;
-                    }
-                    // If Result is 99 (CusID/Token mismatch), immediately try next candidate mode within the same open window!
-                    if (result != 99 && result != 25)
-                    {
-                        break;
-                    }
-                }
+                int result = redeemResp?["Result"]?.Value<int>() ?? -999;
+                string redeemCodeUrl = redeemResp?["RedeemCode"]?.ToString() ?? string.Empty;
+                string errText = redeemResp?["Exception"]?.ToString() ?? string.Empty;
 
                 if (result == 1 && !string.IsNullOrWhiteSpace(redeemCodeUrl))
                 {
