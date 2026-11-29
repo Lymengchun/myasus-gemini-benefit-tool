@@ -138,10 +138,13 @@ namespace GeminiBenefitTool
             if (!string.IsNullOrWhiteSpace(detectedModel))
             {
                 ModelTextBox.Text = detectedModel;
+                string regCusId = info?["cus_id"]?.ToString()?.Trim() ?? "";
                 string regDate = info?["register_date"]?.ToString();
                 if (string.IsNullOrWhiteSpace(regDate)) regDate = info?["purchase_date"]?.ToString() ?? "已登记";
-                ResolvedOwnerHint.Text = $"已自动匹配标准机型: {detectedModel} (登记日期: {regDate})";
-                AppendLog($"序列号 [{MaskSn(cleanSn)}] 机型自动对齐成功: {detectedModel}");
+                ResolvedOwnerHint.Text = !string.IsNullOrWhiteSpace(regCusId)
+                    ? $"Model: {detectedModel} | Registered (CusID={regCusId})"
+                    : $"Model: {detectedModel} (登记日期: {regDate})";
+                AppendLog($"序列号 [{MaskSn(cleanSn)}] 自动解析成功: Model={detectedModel} | Registered CusID={regCusId}");
                 return detectedModel;
             }
 
@@ -499,10 +502,17 @@ namespace GeminiBenefitTool
                     return false;
                 }
 
-                // Populate LoginData context: CusID and Email MUST match the authenticated MemberToken's account (mismatch causes Result=99!)
+                // Populate LoginData context matching the proven Result=1 configuration:
+                // TPM = "" (handled in CommonRedeem::GetSystemId), Model = prodInfo["model"], CusID = prodInfo["cus_id"], Email = currentSession.Email
+                JObject prodInfo = await GetOrFetchProductInfoAsync(cleanSn);
+                string productCusId = prodInfo?["cus_id"]?.ToString()?.Trim();
+                string effectiveCusId = !string.IsNullOrWhiteSpace(productCusId)
+                    ? productCusId
+                    : (_currentSession.CusId ?? string.Empty);
+
                 var loginData = LoginData.GetInstance();
                 loginData.Ticket = _currentSession.Ticket;
-                loginData.CusID = _currentSession.CusId ?? string.Empty;
+                loginData.CusID = effectiveCusId;
                 if (loginData.userData == null)
                 {
                     loginData.userData = new UserData();
