@@ -1,0 +1,18 @@
+# User runtime session, DPAPI caches, WebView2 profile, and logs (STRICT PRIVACY REDLINE)
+**/data/
+*.dat
+*.log
+gui_crash.log
+selftest_report.txt
+
+# Build outputs and temporary staging
+**/bin/
+**/obj/
+scratch*/
+_probe*
+_test*
+
+# Extracted / patched vendor assemblies and local release archives (uploaded via GitHub Releases)
+lib_raw/
+lib_patched/
+dist/
