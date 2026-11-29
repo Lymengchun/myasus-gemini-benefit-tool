@@ -413,18 +413,35 @@ namespace GeminiBenefitTool
 
             try
             {
+                var rng = new Random();
                 while (!ct.IsCancellationRequested)
                 {
-                    DateTime now = DateTime.Now;
-                    DateTime nextSlot = ComputeNextQuotaWindow(now);
-                    TimeSpan waitSpan = nextSlot - now;
-                    if (waitSpan.TotalMilliseconds > 0)
+                    // Check if we currently hold a live, non-expired 300s MemberToken JWT
+                    bool hasLiveJwt = _currentSession != null &&
+                                      LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket) != null;
+
+                    if (hasLiveJwt)
                     {
-                        AppendLog($"[蹲点静默中] 下一次配额刷新窗口触发时间: {nextSlot:HH:mm:ss.fff} (等待 {waitSpan.TotalSeconds:F0} 秒，期间 0 请求)...");
-                        await Task.Delay(waitSpan, ct);
+                        // CRITICAL FIX: While holding a live 300s JWT, sprint CommonRedeem every ~2.6s so we never sleep past its 5-minute lifetime!
+                        int sprintMs = 2400 + rng.Next(0, 600);
+                        AppendLog($"[JWT 有效期内高频冲刺] {sprintMs / 1000.0:F1} 秒后继续请求 CommonRedeem...");
+                        await Task.Delay(sprintMs, ct);
+                    }
+                    else
+                    {
+                        // While waiting for a new MemberToken, remain 100% silent until the next :04:55 / :34:55 reset window
+                        DateTime now = DateTime.Now;
+                        DateTime nextSlot = ComputeNextMemberTokenWindow(now);
+                        TimeSpan waitSpan = nextSlot - now;
+                        if (waitSpan.TotalMilliseconds > 0)
+                        {
+                            AppendLog($"[静默等待 Token 窗口] 将于 {nextSlot:HH:mm:ss.fff} (等待 {waitSpan.TotalSeconds:F0} 秒，期间 0 请求) 抢取新 300s JWT...");
+                            await Task.Delay(waitSpan, ct);
+                        }
                     }
 
                     if (ct.IsCancellationRequested) break;
+
                     bool ok = await ExecuteRedeemCoreAsync(silentOn429: true);
                     if (ok)
                     {
@@ -444,26 +461,20 @@ namespace GeminiBenefitTool
             }
         }
 
-        private static DateTime ComputeNextQuotaWindow(DateTime now)
+        private static DateTime ComputeNextMemberTokenWindow(DateTime now)
         {
-            // Proven quota reset schedule from live logs & JWT iat/exp inspection:
-            // - /api/Member/Token resets sharply at :04:56 and :34:56 (JWT real lifetime = 300s / 5m)
-            // - /api/Redemption/Event/Redeem opens ~55s later at :05:50~:06:02 and :35:50~:36:02
             var baseHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
             var offsetsSec = new[]
             {
-                0 * 60 + 1,
-                4 * 60 + 56, 5 * 60 + 1, 5 * 60 + 50, 5 * 60 + 54, 5 * 60 + 58, 6 * 60 + 2,
-                10 * 60 + 1, 15 * 60 + 1, 20 * 60 + 1, 25 * 60 + 1, 30 * 60 + 1,
-                34 * 60 + 56, 35 * 60 + 1, 35 * 60 + 50, 35 * 60 + 54, 35 * 60 + 58, 36 * 60 + 2,
-                40 * 60 + 1, 45 * 60 + 1, 50 * 60 + 1, 55 * 60 + 1,
-                60 * 60 + 1, 64 * 60 + 56, 65 * 60 + 50
+                4 * 60 + 55, 4 * 60 + 58, 5 * 60 + 1,
+                34 * 60 + 55, 34 * 60 + 58, 35 * 60 + 1,
+                64 * 60 + 55, 64 * 60 + 58, 65 * 60 + 1
             };
 
             foreach (int sec in offsetsSec)
             {
-                DateTime candidate = baseHour.AddSeconds(sec).AddMilliseconds(50);
-                if (candidate > now.AddSeconds(2))
+                DateTime candidate = baseHour.AddSeconds(sec).AddMilliseconds(500);
+                if (candidate > now.AddSeconds(1))
                 {
                     return candidate;
                 }
@@ -504,34 +515,31 @@ namespace GeminiBenefitTool
                     return false;
                 }
 
-                // Populate LoginData context matching the proven Result=1 configuration:
-                // TPM = "" (handled in CommonRedeem::GetSystemId), Model = prodInfo["model"], CusID = prodInfo["cus_id"], Email = currentSession.Email
+                // Populate LoginData context and prepare multi-mode fallback in case server requires SessionCusId vs RegCusId
                 JObject prodInfo = await GetOrFetchProductInfoAsync(cleanSn);
-                string productCusId = prodInfo?["cus_id"]?.ToString()?.Trim();
-                string effectiveCusId = !string.IsNullOrWhiteSpace(productCusId)
-                    ? productCusId
-                    : (_currentSession.CusId ?? string.Empty);
+                string productCusId = prodInfo?["cus_id"]?.ToString()?.Trim() ?? string.Empty;
+                string productLogin = prodInfo?["login"]?.ToString()?.Trim() ?? string.Empty;
+                string sessionCusId = _currentSession.CusId ?? string.Empty;
+                string sessionEmail = _currentSession.Email ?? string.Empty;
 
                 var loginData = LoginData.GetInstance();
                 loginData.Ticket = _currentSession.Ticket;
-                loginData.CusID = effectiveCusId;
                 if (loginData.userData == null)
                 {
                     loginData.userData = new UserData();
                 }
-                loginData.userData.Email = _currentSession.Email ?? string.Empty;
 
-                // Step A: Reuse 50-minute DPAPI cached MemberToken or perform single-shot fetch
+                // Step A: Reuse live 300s DPAPI cached MemberToken or perform single-shot fetch
                 string memberToken = null;
                 var cached = LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket);
                 if (cached != null)
                 {
                     memberToken = cached.Token;
-                    AppendLog("命中本地 DPAPI 持久化缓存的 MemberToken（跳过 /api/Member/Token 请求，0 限流消耗）。");
+                    AppendLog("命中本地有效 MemberToken JWT（跳过 /api/Member/Token 请求）。");
                 }
                 else
                 {
-                    AppendLog("本地无有效 MemberToken 缓存，正在发起【单次】/api/Member/Token 换取请求...");
+                    AppendLog("本地无有效 MemberToken 缓存，正在发起 /api/Member/Token 换取请求...");
                     var mtApi = new MemberToken(_currentSession.Ticket, "MyASUS");
                     await mtApi.Start();
                     memberToken = mtApi.GetToken();
@@ -551,16 +559,57 @@ namespace GeminiBenefitTool
                     AppendLog($"成功获取 MemberToken JWT 并已加密缓存至磁盘（服务端真实有效期至 {expHint}）。");
                 }
 
-                // Step B: Inject cached token & submit redemption using dynamically detected EventKey (Gemini_AI_Pro or Google_AI_Plus)
+                // Step B: Inject cached token & submit redemption across candidate CusID/Email modes when piercing 429
                 string targetEventKey = string.IsNullOrWhiteSpace(_detectedEventKey) ? "Gemini_AI_Pro" : _detectedEventKey;
                 StandaloneRuntime.CachedMemberToken = memberToken;
-                AppendLog($"正在提交兑换请求 QueryCommonRedeem (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event={targetEventKey})...");
 
-                JObject redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, targetEventKey, cleanCn);
-                AppendLog("服务端解密原始响应: " + (redeemResp != null ? redeemResp.ToString(Newtonsoft.Json.Formatting.None) : "null"));
-                int result = redeemResp?["Result"]?.Value<int>() ?? -999;
-                string redeemCodeUrl = redeemResp?["RedeemCode"]?.ToString() ?? string.Empty;
-                string errText = redeemResp?["Exception"]?.ToString() ?? string.Empty;
+                var candidateModes = new List<Tuple<string, string, string>>();
+                if (!string.IsNullOrWhiteSpace(sessionCusId))
+                {
+                    candidateModes.Add(Tuple.Create(sessionCusId, sessionEmail, "当前登录账号CusID"));
+                }
+                if (!string.IsNullOrWhiteSpace(productCusId) && !string.Equals(productCusId, sessionCusId, StringComparison.OrdinalIgnoreCase))
+                {
+                    candidateModes.Add(Tuple.Create(productCusId, sessionEmail, "设备登记CusID+当前邮箱"));
+                    if (!string.IsNullOrWhiteSpace(productLogin) && productLogin.Contains("@") && !string.Equals(productLogin, sessionEmail, StringComparison.OrdinalIgnoreCase))
+                    {
+                        candidateModes.Add(Tuple.Create(productCusId, productLogin, "设备登记CusID+登记邮箱"));
+                    }
+                }
+                if (candidateModes.Count == 0)
+                {
+                    candidateModes.Add(Tuple.Create(productCusId, sessionEmail, "默认模式"));
+                }
+
+                JObject redeemResp = null;
+                int result = -999;
+                string redeemCodeUrl = string.Empty;
+                string errText = string.Empty;
+
+                for (int mIdx = 0; mIdx < candidateModes.Count; mIdx++)
+                {
+                    var mode = candidateModes[mIdx];
+                    loginData.CusID = mode.Item1;
+                    loginData.userData.Email = mode.Item2;
+
+                    AppendLog($"正在提交兑换请求 QueryCommonRedeem [{mode.Item3}] (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event={targetEventKey})...");
+                    redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, targetEventKey, cleanCn);
+                    AppendLog($"服务端解密原始响应 [{mode.Item3}]: " + (redeemResp != null ? redeemResp.ToString(Newtonsoft.Json.Formatting.None) : "null"));
+
+                    result = redeemResp?["Result"]?.Value<int>() ?? -999;
+                    redeemCodeUrl = redeemResp?["RedeemCode"]?.ToString() ?? string.Empty;
+                    errText = redeemResp?["Exception"]?.ToString() ?? string.Empty;
+
+                    if (result == 1 && !string.IsNullOrWhiteSpace(redeemCodeUrl))
+                    {
+                        break;
+                    }
+                    // If Result is 99 (CusID/Token mismatch), immediately try next candidate mode within the same open window!
+                    if (result != 99 && result != 25)
+                    {
+                        break;
+                    }
+                }
 
                 if (result == 1 && !string.IsNullOrWhiteSpace(redeemCodeUrl))
                 {
