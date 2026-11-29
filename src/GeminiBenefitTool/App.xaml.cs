@@ -115,11 +115,22 @@ namespace GeminiBenefitTool
                 AppSettings.SetConfiguration("SelfTestKey", 42);
                 lines.Add("APPSETTINGS_INT=" + AppSettings.GetConfiguration("SelfTestKey"));
 
-                // Verify DPAPI LocalSecureStore round-trip
-                LocalSecureStore.SaveMemberToken("TEST_TOKEN_VALUE", "TEST_TICKET_SEED", 60);
-                var loadedTok = LocalSecureStore.LoadValidMemberToken("TEST_TICKET_SEED");
-                lines.Add("DPAPI_TOKEN_ROUNDTRIP=" + (loadedTok != null && loadedTok.Token == "TEST_TOKEN_VALUE"));
-                LocalSecureStore.ClearMemberToken();
+                // Verify DPAPI LocalSecureStore round-trip without overwriting any real cached MemberToken
+                string tokPath = Path.Combine(StandaloneRuntime.GetDataDir(), "member_token.dat");
+                byte[] backupTokBytes = File.Exists(tokPath) ? File.ReadAllBytes(tokPath) : null;
+                try
+                {
+                    LocalSecureStore.SaveMemberToken("TEST_TOKEN_VALUE", "TEST_TICKET_SEED", 60);
+                    var loadedTok = LocalSecureStore.LoadValidMemberToken("TEST_TICKET_SEED");
+                    lines.Add("DPAPI_TOKEN_ROUNDTRIP=" + (loadedTok != null && loadedTok.Token == "TEST_TOKEN_VALUE"));
+                }
+                finally
+                {
+                    if (backupTokBytes != null)
+                        File.WriteAllBytes(tokPath, backupTokBytes);
+                    else
+                        LocalSecureStore.ClearMemberToken();
+                }
 
                 // Verify CommonRedeem fast-path token cache bypass (should fail on invalid SN check BEFORE network or use cached token without calling Member/Token)
                 StandaloneRuntime.CachedMemberToken = "CACHED_TOKEN_BYPASS_CHECK";

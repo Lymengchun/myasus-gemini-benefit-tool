@@ -419,9 +419,9 @@ namespace GeminiBenefitTool
                         return;
                     }
 
-                    LocalSecureStore.SaveMemberToken(memberToken, _currentSession.Ticket, ttlSeconds: 1500);
+                    LocalSecureStore.SaveMemberToken(memberToken, _currentSession.Ticket, ttlSeconds: 3000);
                     RefreshSessionAndTokenUi();
-                    AppendLog("成功获取 MemberToken 并已加密缓存至磁盘（25 分钟内连续使用无需再次请求）。");
+                    AppendLog("成功获取 MemberToken 并已加密缓存至磁盘（50 分钟内连续使用无需再次请求）。");
                 }
 
                 // Step B: Inject cached token & submit redemption
