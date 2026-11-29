@@ -256,10 +256,12 @@
 
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="170"/>
-                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="150"/>
+                        <ColumnDefinition Width="10"/>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="14"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="12"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="8"/>
                         <ColumnDefinition Width="Auto"/>
@@ -275,17 +277,25 @@
                     <Button x:Name="RedeemBtn"
                             Grid.Column="2"
                             VerticalAlignment="Bottom"
-                            Content="③ 提交兑换并提取链接"
+                            Content="③ 提交兑换"
                             Style="{StaticResource AccentGreenBtn}"
                             Click="RedeemBtn_Click"/>
 
-                    <StackPanel Grid.Column="4">
+                    <Button x:Name="AutoSnipeBtn"
+                            Grid.Column="4"
+                            VerticalAlignment="Bottom"
+                            Content="⚡ 自动蹲点 (:05/:35)"
+                            Style="{StaticResource PrimaryBtn}"
+                            ToolTip="平时 0 请求静默等待，在网关每半小时 (:05 / :35) 及 5 分钟配额刷新边界自动抢取 Token 并完成兑换"
+                            Click="AutoSnipeBtn_Click"/>
+
+                    <StackPanel Grid.Column="6">
                         <TextBlock Text="返回的专属兑换链接 (RedeemCode):" FontSize="12" Foreground="#94A3B8" Margin="0,0,0,4"/>
                         <TextBox x:Name="RedeemUrlBox" Style="{StaticResource FieldBox}" IsReadOnly="True" Foreground="#6EE7B7"/>
                     </StackPanel>
 
                     <Button x:Name="CopyUrlBtn"
-                            Grid.Column="6"
+                            Grid.Column="8"
                             VerticalAlignment="Bottom"
                             Content="复制链接"
                             Style="{StaticResource SecondaryBtn}"
@@ -293,7 +303,7 @@
                             Click="CopyUrlBtn_Click"/>
 
                     <Button x:Name="OpenBrowserBtn"
-                            Grid.Column="8"
+                            Grid.Column="10"
                             VerticalAlignment="Bottom"
                             Content="浏览器打开"
                             Style="{StaticResource PrimaryBtn}"

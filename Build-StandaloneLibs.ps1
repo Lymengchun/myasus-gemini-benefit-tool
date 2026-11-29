@@ -10,6 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12
+Get-Process -Name 'GeminiBenefitTool' -ErrorAction SilentlyContinue | Stop-Process -Force
 
 # ---------------------------------------------------------------------------
 # Step 0: Zero-Environment SDK Auto-Install (if machine has no .NET SDK / NetFX 4.8 DevPack)
