@@ -139,18 +139,10 @@ namespace GeminiBenefitTool
                 lines.Add("LOGIN_DATA_PUBLIC_ACCESS=" + (LoginData.GetInstance().CusID == "DUMMY_CUSID"));
                 StandaloneRuntime.CachedMemberToken = string.Empty;
 
-                // Optional live anonymous ActivityList connectivity check with synthetic placeholder (proves TLS + KVBox + RSA-OAEP + AES-GCM works outside MSIX!)
+                // Verify CommonValidate endpoint URL construction offline without consuming gateway rate-limit quota
                 var cv = new CommonValidate("TEST00000000000", "GENERIC", "MyASUS");
                 lines.Add("COMMON_VALIDATE_URL=" + cv.GetApiUrl());
-                try
-                {
-                    JObject resp = await ApiUtility.GetJObjectResults(cv);
-                    lines.Add("LIVE_ACTIVITY_PROBE=HTTP_200_RESULT_" + (resp?["Result"]?.ToString() ?? "NULL"));
-                }
-                catch (Exception ex)
-                {
-                    lines.Add("LIVE_ACTIVITY_PROBE=HANDLED_" + ex.GetType().Name + ":" + ex.Message);
-                }
+                await Task.CompletedTask;
 
                 lines.Add("SELFTEST_STATUS=PASS");
                 File.WriteAllLines(reportPath, lines);

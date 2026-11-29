@@ -22,6 +22,7 @@ namespace GeminiBenefitTool
     {
         private SavedSsoSession _currentSession;
         private readonly Dictionary<string, JObject> _snProductInfoCache = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
+        private string _detectedEventKey = "Gemini_AI_Pro";
         private readonly DispatcherTimer _statusTimer;
         private bool _isUiInitialized;
 
@@ -198,33 +199,49 @@ namespace GeminiBenefitTool
                 AppendLog($"成功获取 {eventsArr.Count} 项活动: {string.Join(", ", eventKeys)}");
 
                 JToken geminiNode = eventsArr.FirstOrDefault(x =>
-                    string.Equals(x?["EventKey"]?.ToString(), "Gemini_AI_Pro", StringComparison.OrdinalIgnoreCase));
+                {
+                    string ek = x?["EventKey"]?.ToString() ?? "";
+                    return string.Equals(ek, "Gemini_AI_Pro", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(ek, "Google_AI_Plus", StringComparison.OrdinalIgnoreCase) ||
+                           ek.IndexOf("Gemini", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                           ek.IndexOf("Google_AI", StringComparison.OrdinalIgnoreCase) >= 0;
+                });
 
                 if (geminiNode != null)
                 {
+                    _detectedEventKey = geminiNode["EventKey"]?.ToString() ?? "Gemini_AI_Pro";
                     int redeemState = geminiNode["RedeemState"]?.Value<int>() ?? 0;
                     bool needCn = geminiNode["NeedCheckNumber"]?.Value<bool>() ?? true;
                     string startTime = geminiNode["StartTime"]?.ToString() ?? "";
                     string endTime = geminiNode["EndTime"]?.ToString() ?? "";
+                    string existingUrl = geminiNode["RedeemCode"]?.ToString() ?? "";
+
+                    if (!string.IsNullOrWhiteSpace(existingUrl))
+                    {
+                        RedeemUrlBox.Text = existingUrl;
+                        CopyUrlBtn.IsEnabled = true;
+                        OpenBrowserBtn.IsEnabled = true;
+                    }
 
                     if (redeemState == 1)
                     {
                         SetEligibilityBadge("可领取 (State=1)", Color.FromRgb(6, 78, 59), Color.FromRgb(110, 231, 183));
                         ActivitySummaryText.Text =
-                            $"检测到隐藏权益 [Gemini_AI_Pro] 可正常领取！\n" +
+                            $"检测到隐藏权益 [{_detectedEventKey}] 可正常领取！\n" +
                             $"状态码: RedeemState=1  |  需 4 位校验码(CN): {(needCn ? "是" : "否")}  |  有效期: {startTime} ~ {endTime}";
                     }
                     else if (redeemState == 2)
                     {
                         SetEligibilityBadge("已领取 (State=2)", Color.FromRgb(120, 53, 15), Color.FromRgb(253, 230, 138));
                         ActivitySummaryText.Text =
-                            $"检测到 [Gemini_AI_Pro]，但状态为已兑换 (RedeemState=2)。有效期: {startTime} ~ {endTime}";
+                            $"检测到 [{_detectedEventKey}]，状态为已兑换 (RedeemState=2)。" +
+                            (!string.IsNullOrWhiteSpace(existingUrl) ? $"\n已自动提取历史兑换链接至下方文本框！" : $" 有效期: {startTime} ~ {endTime}");
                     }
                     else
                     {
                         SetEligibilityBadge($"状态={redeemState}", Color.FromRgb(30, 41, 59), Color.FromRgb(203, 213, 225));
                         ActivitySummaryText.Text =
-                            $"检测到 [Gemini_AI_Pro]，当前 RedeemState={redeemState}，有效期: {startTime} ~ {endTime}";
+                            $"检测到 [{_detectedEventKey}]，当前 RedeemState={redeemState}，有效期: {startTime} ~ {endTime}";
                     }
                 }
                 else
@@ -375,17 +392,13 @@ namespace GeminiBenefitTool
                     return;
                 }
 
-                // Populate LoginData context and align device registration metadata from GetProductInfoBySNApi
+                // Populate LoginData context: align CusID from GetProductInfoBySNApi while keeping current session's valid Email
                 JObject prodInfo = await GetOrFetchProductInfoAsync(cleanSn);
                 string productCusId = prodInfo?["cus_id"]?.ToString()?.Trim();
-                string productLogin = prodInfo?["login"]?.ToString()?.Trim();
 
                 string effectiveCusId = !string.IsNullOrWhiteSpace(productCusId)
                     ? productCusId
                     : (_currentSession.CusId ?? string.Empty);
-                string effectiveEmail = !string.IsNullOrWhiteSpace(productLogin)
-                    ? productLogin
-                    : (_currentSession.Email ?? string.Empty);
 
                 var loginData = LoginData.GetInstance();
                 loginData.Ticket = _currentSession.Ticket;
@@ -394,7 +407,7 @@ namespace GeminiBenefitTool
                 {
                     loginData.userData = new UserData();
                 }
-                loginData.userData.Email = effectiveEmail;
+                loginData.userData.Email = _currentSession.Email ?? string.Empty;
 
                 // Step A: Reuse 25-minute DPAPI cached MemberToken or perform single-shot fetch (never loop on 429!)
                 string memberToken = null;
@@ -424,11 +437,12 @@ namespace GeminiBenefitTool
                     AppendLog("成功获取 MemberToken 并已加密缓存至磁盘（50 分钟内连续使用无需再次请求）。");
                 }
 
-                // Step B: Inject cached token & submit redemption
+                // Step B: Inject cached token & submit redemption using dynamically detected EventKey (Gemini_AI_Pro or Google_AI_Plus)
+                string targetEventKey = string.IsNullOrWhiteSpace(_detectedEventKey) ? "Gemini_AI_Pro" : _detectedEventKey;
                 StandaloneRuntime.CachedMemberToken = memberToken;
-                AppendLog($"正在提交兑换请求 QueryCommonRedeem (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event=Gemini_AI_Pro)...");
+                AppendLog($"正在提交兑换请求 QueryCommonRedeem (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event={targetEventKey})...");
 
-                JObject redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, "Gemini_AI_Pro", cleanCn);
+                JObject redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, targetEventKey, cleanCn);
                 int result = redeemResp?["Result"]?.Value<int>() ?? -999;
                 string redeemCodeUrl = redeemResp?["RedeemCode"]?.ToString() ?? string.Empty;
                 string errText = redeemResp?["Exception"]?.ToString() ?? string.Empty;
