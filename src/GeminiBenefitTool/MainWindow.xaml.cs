@@ -53,6 +53,23 @@ namespace GeminiBenefitTool
             {
                 AppendLog($"已从本机 DPAPI 安全存储恢复账号会话: {MaskEmail(_currentSession.Email)}");
             }
+
+            string[] cmdArgs = Environment.GetCommandLineArgs();
+            for (int i = 0; i < cmdArgs.Length - 2; i++)
+            {
+                if (string.Equals(cmdArgs[i], "--autosnipe", StringComparison.OrdinalIgnoreCase))
+                {
+                    SnTextBox.Text = cmdArgs[i + 1].Trim().ToUpperInvariant();
+                    CnTextBox.Text = cmdArgs[i + 2].Trim().ToUpperInvariant();
+                    AutoOpenBrowserCheck.IsChecked = true;
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        CheckEligibilityBtn_Click(this, new RoutedEventArgs());
+                        AutoSnipeBtn_Click(this, new RoutedEventArgs());
+                    }), DispatcherPriority.ApplicationIdle);
+                    break;
+                }
+            }
         }
 
         private void RegionCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -400,15 +417,18 @@ namespace GeminiBenefitTool
             var ct = _snipeCts.Token;
             AutoSnipeBtn.Content = "⏹ 停止蹲点";
 
-            AppendLog("⚡ 已开启自动蹲点抢兑：平时 0 请求静默等待，自动对齐网关每 5 分钟及 :05/:35 配额刷新边界...");
+            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时保持 0 请求静默对齐 :04:55/:34:55 窗口；拿到 300s 真 JWT 后每 2.5s 高频冲刺并遍历 3 种 CusID 模式...");
 
-            // First try once immediately
-            bool done = await ExecuteRedeemCoreAsync(silentOn429: true);
-            if (done)
+            // Only fire immediately if we already hold a valid 300s JWT (avoid wasting a 429 hit outside the :05/:35 window!)
+            if (_currentSession != null && LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket) != null)
             {
-                _snipeCts = null;
-                AutoSnipeBtn.Content = "⚡ 自动蹲点 (:05/:35)";
-                return;
+                bool done = await ExecuteRedeemCoreAsync(silentOn429: true);
+                if (done)
+                {
+                    _snipeCts = null;
+                    AutoSnipeBtn.Content = "⚡ 自动蹲点 (:05/:35)";
+                    return;
+                }
             }
 
             try
