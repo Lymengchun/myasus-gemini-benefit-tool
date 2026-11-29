@@ -446,16 +446,16 @@ namespace GeminiBenefitTool
 
         private static DateTime ComputeNextQuotaWindow(DateTime now)
         {
-            // Proven quota reset schedule from live logs:
-            // - /api/Member/Token resets sharply at :04:56 and :34:56 every half-hour (verified at 04:34:57 & 05:04:57)
-            // - /api/Redemption/Event/Redeem opens ~55s later at :05:50~:06:02 and :35:50~:36:02 (verified at 04:35:50~04:36:02)
+            // Proven quota reset schedule from live logs & JWT iat/exp inspection:
+            // - /api/Member/Token resets sharply at :04:56 and :34:56 (JWT real lifetime = 300s / 5m)
+            // - /api/Redemption/Event/Redeem opens ~55s later at :05:50~:06:02 and :35:50~:36:02
             var baseHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
             var offsetsSec = new[]
             {
                 0 * 60 + 1,
-                4 * 60 + 56, 5 * 60 + 1, 5 * 60 + 50, 5 * 60 + 56, 6 * 60 + 2,
+                4 * 60 + 56, 5 * 60 + 1, 5 * 60 + 50, 5 * 60 + 54, 5 * 60 + 58, 6 * 60 + 2,
                 10 * 60 + 1, 15 * 60 + 1, 20 * 60 + 1, 25 * 60 + 1, 30 * 60 + 1,
-                34 * 60 + 56, 35 * 60 + 1, 35 * 60 + 50, 35 * 60 + 56, 36 * 60 + 2,
+                34 * 60 + 56, 35 * 60 + 1, 35 * 60 + 50, 35 * 60 + 54, 35 * 60 + 58, 36 * 60 + 2,
                 40 * 60 + 1, 45 * 60 + 1, 50 * 60 + 1, 55 * 60 + 1,
                 60 * 60 + 1, 64 * 60 + 56, 65 * 60 + 50
             };
@@ -544,9 +544,11 @@ namespace GeminiBenefitTool
                         return false;
                     }
 
-                    LocalSecureStore.SaveMemberToken(memberToken, _currentSession.Ticket, ttlSeconds: 3000);
+                    LocalSecureStore.SaveMemberToken(memberToken, _currentSession.Ticket, fallbackTtlSeconds: 285);
                     RefreshSessionAndTokenUi();
-                    AppendLog("成功获取 MemberToken 并已加密缓存至磁盘（50 分钟内连续使用无需再次请求）。");
+                    var jwtExp = LocalSecureStore.TryExtractJwtExpiryUtc(memberToken);
+                    string expHint = jwtExp.HasValue ? jwtExp.Value.ToLocalTime().ToString("HH:mm:ss") : "约 5 分钟内";
+                    AppendLog($"成功获取 MemberToken JWT 并已加密缓存至磁盘（服务端真实有效期至 {expHint}）。");
                 }
 
                 // Step B: Inject cached token & submit redemption using dynamically detected EventKey (Gemini_AI_Pro or Google_AI_Plus)
@@ -555,6 +557,7 @@ namespace GeminiBenefitTool
                 AppendLog($"正在提交兑换请求 QueryCommonRedeem (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event={targetEventKey})...");
 
                 JObject redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, targetEventKey, cleanCn);
+                AppendLog("服务端解密原始响应: " + (redeemResp != null ? redeemResp.ToString(Newtonsoft.Json.Formatting.None) : "null"));
                 int result = redeemResp?["Result"]?.Value<int>() ?? -999;
                 string redeemCodeUrl = redeemResp?["RedeemCode"]?.ToString() ?? string.Empty;
                 string errText = redeemResp?["Exception"]?.ToString() ?? string.Empty;

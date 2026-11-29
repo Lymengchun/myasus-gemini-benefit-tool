@@ -65,14 +65,46 @@ namespace GeminiBenefitTool
             ClearMemberToken();
         }
 
-        public static void SaveMemberToken(string token, string ticket, int ttlSeconds = 1500)
+        public static DateTimeOffset? TryExtractJwtExpiryUtc(string jwt)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(jwt)) return null;
+                string[] parts = jwt.Split('.');
+                if (parts.Length < 2) return null;
+                string b64 = parts[1].Replace('-', '+').Replace('_', '/');
+                while (b64.Length % 4 != 0) b64 += "=";
+                string json = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+                var jo = Newtonsoft.Json.Linq.JObject.Parse(json);
+                if (jo["exp"] != null && long.TryParse(jo["exp"].ToString(), out long expUnix))
+                {
+                    return DateTimeOffset.FromUnixTimeSeconds(expUnix);
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static void SaveMemberToken(string token, string ticket, int fallbackTtlSeconds = 285)
         {
             if (string.IsNullOrWhiteSpace(token)) return;
+            DateTimeOffset expiresUtc = DateTimeOffset.UtcNow.AddSeconds(fallbackTtlSeconds);
+            DateTimeOffset? jwtExp = TryExtractJwtExpiryUtc(token);
+            if (jwtExp.HasValue)
+            {
+                // Always obey actual server JWT exp claim with a 15-second safety margin (ASUS MemberToken TTL is 300s / 5m)
+                DateTimeOffset safeJwtExp = jwtExp.Value.AddSeconds(-15);
+                if (safeJwtExp < expiresUtc)
+                {
+                    expiresUtc = safeJwtExp;
+                }
+            }
+
             var entry = new SavedMemberToken
             {
                 Token = token,
                 TicketHash = ComputeShortHash(ticket),
-                ExpiresAtUtc = DateTimeOffset.UtcNow.AddSeconds(ttlSeconds)
+                ExpiresAtUtc = expiresUtc
             };
             WriteProtectedJson(MemberTokenFilePath, entry);
         }
@@ -82,6 +114,14 @@ namespace GeminiBenefitTool
             var entry = ReadProtectedJson<SavedMemberToken>(MemberTokenFilePath);
             if (entry == null || string.IsNullOrWhiteSpace(entry.Token))
                 return null;
+
+            // Double-check real JWT exp claim on load so an expired token is never mistakenly sent
+            DateTimeOffset? jwtExp = TryExtractJwtExpiryUtc(entry.Token);
+            if (jwtExp.HasValue && jwtExp.Value.AddSeconds(-10) <= DateTimeOffset.UtcNow)
+            {
+                ClearMemberToken();
+                return null;
+            }
 
             if (entry.ExpiresAtUtc <= DateTimeOffset.UtcNow)
                 return null;
