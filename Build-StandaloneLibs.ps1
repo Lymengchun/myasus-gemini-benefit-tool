@@ -174,17 +174,18 @@ dotnet build "$projRoot\src\GeminiBenefitTool\GeminiBenefitTool.csproj" -c Relea
 if ($LASTEXITCODE -ne 0) { throw "WPF GeminiBenefitTool build failed: $LASTEXITCODE" }
 
 $binDir = Join-Path $projRoot "src\GeminiBenefitTool\bin\Release\net48"
-Get-ChildItem $binDir -File | Where-Object { $_.Extension -in @('.exe', '.dll', '.config') } | Copy-Item -Destination $distAppDir -Force
+Remove-Item "$distAppDir\_*" -Force -ErrorAction SilentlyContinue
+Get-ChildItem $binDir -File | Where-Object { $_.Extension -in @('.exe', '.dll', '.config') -and ($_.Name -notlike '_*') } | Copy-Item -Destination $distAppDir -Force
 
 $p = Start-Process -FilePath "$distAppDir\GeminiBenefitTool.exe" -ArgumentList '--selftest' -WorkingDirectory $distAppDir -Wait -PassThru -NoNewWindow
 if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
 Write-Host "SELFTEST_STATUS=PASS (ExitCode=0)" -ForegroundColor Green
 
-# Package clean portable ZIP (excluding runtime data/ folder)
+# Package clean portable ZIP strictly from $binDir build outputs (excluding runtime data/ and any scratch files)
 $stageZip = Join-Path $projRoot "scratch_zip_stage"
 if (Test-Path $stageZip) { Remove-Item -Recurse -Force $stageZip }
 New-Item -ItemType Directory -Force -Path $stageZip | Out-Null
-Get-ChildItem $distAppDir -File | Where-Object { $_.Extension -in @('.exe', '.dll', '.config') } | Copy-Item -Destination $stageZip -Force
+Get-ChildItem $binDir -File | Where-Object { $_.Extension -in @('.exe', '.dll', '.config') -and ($_.Name -notlike '_*') } | Copy-Item -Destination $stageZip -Force
 
 $zipOut = Join-Path $projRoot "dist\GeminiBenefitTool_Portable_x64.zip"
 if (Test-Path $zipOut) { Remove-Item -Force $zipOut }
