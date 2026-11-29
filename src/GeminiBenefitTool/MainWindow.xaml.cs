@@ -446,16 +446,18 @@ namespace GeminiBenefitTool
 
         private static DateTime ComputeNextQuotaWindow(DateTime now)
         {
-            // Target priority slots: :04:56, :05:01, :05:25, :06:01 and :34:56, :35:01, :35:25, :36:01, plus every 5-minute boundary (:00:01, :10:01, :15:01, :20:01, :25:01, :30:01, :40:01, :45:01, :50:01, :55:01)
+            // Proven quota reset schedule from live logs:
+            // - /api/Member/Token resets sharply at :04:56 and :34:56 every half-hour (verified at 04:34:57 & 05:04:57)
+            // - /api/Redemption/Event/Redeem opens ~55s later at :05:50~:06:02 and :35:50~:36:02 (verified at 04:35:50~04:36:02)
             var baseHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
             var offsetsSec = new[]
             {
                 0 * 60 + 1,
-                4 * 60 + 56, 5 * 60 + 1, 5 * 60 + 28, 6 * 60 + 1,
+                4 * 60 + 56, 5 * 60 + 1, 5 * 60 + 50, 5 * 60 + 56, 6 * 60 + 2,
                 10 * 60 + 1, 15 * 60 + 1, 20 * 60 + 1, 25 * 60 + 1, 30 * 60 + 1,
-                34 * 60 + 56, 35 * 60 + 1, 35 * 60 + 28, 36 * 60 + 1,
+                34 * 60 + 56, 35 * 60 + 1, 35 * 60 + 50, 35 * 60 + 56, 36 * 60 + 2,
                 40 * 60 + 1, 45 * 60 + 1, 50 * 60 + 1, 55 * 60 + 1,
-                60 * 60 + 1, 64 * 60 + 56, 65 * 60 + 1
+                60 * 60 + 1, 64 * 60 + 56, 65 * 60 + 50
             };
 
             foreach (int sec in offsetsSec)
