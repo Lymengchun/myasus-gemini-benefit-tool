@@ -410,12 +410,11 @@ internal static class Program
             ?? throw new InvalidOperationException("CommonRedeem not found.");
         commonRedeemType.IsPublic = true;
 
-        // Ensure CommonRedeem::GetSystemId() returns a valid 64-char uppercase hex Publisher SystemId outside MSIX (instead of empty "")
         var getSysIdMethod = commonRedeemType.Methods.FirstOrDefault(m => m.Name == "GetSystemId" && m.Parameters.Count == 0);
         if (getSysIdMethod != null)
         {
-            ReplaceBodyWithStringConst(getSysIdMethod, "4A8F2C91E0B37D561294A8C3F0E1D2B4C5A697887766554433221100AABBCCDD");
-            Console.WriteLine("  Patched CommonRedeem::GetSystemId() with non-empty 64-hex SystemId for non-MSIX execution");
+            ReplaceBodyWithStringConst(getSysIdMethod, "");
+            Console.WriteLine("  Patched CommonRedeem::GetSystemId() with clean empty fallback for non-MSIX execution");
         }
         Console.WriteLine("  Exposed LoginData.Ticket/CusID, MemberToken, and CommonRedeem as public");
 

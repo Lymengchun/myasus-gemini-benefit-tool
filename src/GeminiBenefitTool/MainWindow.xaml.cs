@@ -499,17 +499,10 @@ namespace GeminiBenefitTool
                     return false;
                 }
 
-                // Populate LoginData context: align CusID from GetProductInfoBySNApi while keeping current session's valid Email
-                JObject prodInfo = await GetOrFetchProductInfoAsync(cleanSn);
-                string productCusId = prodInfo?["cus_id"]?.ToString()?.Trim();
-
-                string effectiveCusId = !string.IsNullOrWhiteSpace(productCusId)
-                    ? productCusId
-                    : (_currentSession.CusId ?? string.Empty);
-
+                // Populate LoginData context: CusID and Email MUST match the authenticated MemberToken's account (mismatch causes Result=99!)
                 var loginData = LoginData.GetInstance();
                 loginData.Ticket = _currentSession.Ticket;
-                loginData.CusID = effectiveCusId;
+                loginData.CusID = _currentSession.CusId ?? string.Empty;
                 if (loginData.userData == null)
                 {
                     loginData.userData = new UserData();
