@@ -201,11 +201,7 @@ namespace GeminiBenefitTool
         private void CnTextBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             if (!_isUiInitialized) return;
-            string curSn = (SnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
-            if (!string.Equals(curSn, _lastCheckedSn, StringComparison.OrdinalIgnoreCase))
-            {
-                ClearRedeemUrlDisplay();
-            }
+            ClearRedeemUrlDisplay();
         }
 
         private async void CheckEligibilityBtn_Click(object sender, RoutedEventArgs e)
@@ -455,7 +451,7 @@ namespace GeminiBenefitTool
             var ct = _snipeCts.Token;
             AutoSnipeBtn.Content = "⏹ 停止蹲点";
 
-            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时保持 0 请求静默对齐 :04:55/:34:55 窗口；拿到 300s 真 JWT 后每 4.2s 冲刺（当前登录账号 CusID 单模式）...");
+            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时覆盖 :05/:35 前后 65s 窗口 + 每 5 分钟错峰兜底巡检；拿到 300s 真 JWT 后每 4.2s 冲刺（当前登录账号 CusID 单模式）...");
 
             // Only fire immediately if we already hold a valid 300s JWT (avoid wasting a 429 hit outside the :05/:35 window!)
             if (_currentSession != null && LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket) != null)
@@ -487,9 +483,9 @@ namespace GeminiBenefitTool
                     }
                     else
                     {
-                        // While waiting for a new MemberToken, remain 100% silent until the next :04:55 / :34:55 reset window
+                        // Cover full 65s reset windows around :05/:35 with jitter + gentle 5-min fallback probes (eliminates 1793s 30-min blackout)
                         DateTime now = DateTime.Now;
-                        DateTime nextSlot = ComputeNextMemberTokenWindow(now);
+                        DateTime nextSlot = ComputeNextMemberTokenWindow(now, rng);
                         TimeSpan waitSpan = nextSlot - now;
                         if (waitSpan.TotalMilliseconds > 0)
                         {
@@ -519,22 +515,30 @@ namespace GeminiBenefitTool
             }
         }
 
-        private static DateTime ComputeNextMemberTokenWindow(DateTime now)
+        private static DateTime ComputeNextMemberTokenWindow(DateTime now, Random rng)
         {
             var baseHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
-            var offsetsSec = new[]
+            // Wide coverage around :05 and :35 (tolerating clock skew & delayed resets up to +60s) + gentle 5-min mid-cycle checks (like 09:20)
+            var withinHourOffsetsSec = new[]
             {
-                4 * 60 + 55, 4 * 60 + 58, 5 * 60 + 1,
-                34 * 60 + 55, 34 * 60 + 58, 35 * 60 + 1,
-                64 * 60 + 55, 64 * 60 + 58, 65 * 60 + 1
+                0 * 60 + 3,
+                4 * 60 + 57, 5 * 60 + 1, 5 * 60 + 6, 5 * 60 + 13, 5 * 60 + 22, 5 * 60 + 34, 5 * 60 + 48, 6 * 60 + 1,
+                10 * 60 + 3, 15 * 60 + 3, 20 * 60 + 3, 25 * 60 + 3, 30 * 60 + 3,
+                34 * 60 + 57, 35 * 60 + 1, 35 * 60 + 6, 35 * 60 + 13, 35 * 60 + 22, 35 * 60 + 34, 35 * 60 + 48, 36 * 60 + 1,
+                40 * 60 + 3, 45 * 60 + 3, 50 * 60 + 3, 55 * 60 + 3
             };
 
-            foreach (int sec in offsetsSec)
+            for (int hourOffset = 0; hourOffset <= 1; hourOffset++)
             {
-                DateTime candidate = baseHour.AddSeconds(sec).AddMilliseconds(500);
-                if (candidate > now.AddSeconds(1))
+                DateTime hourStart = baseHour.AddHours(hourOffset);
+                foreach (int sec in withinHourOffsetsSec)
                 {
-                    return candidate;
+                    DateTime candidate = hourStart.AddSeconds(sec);
+                    if (candidate > now.AddSeconds(1.5))
+                    {
+                        // Add 200~1800ms jitter to avoid multi-client thundering herd at exact .500ms
+                        return candidate.AddMilliseconds(rng.Next(200, 1800));
+                    }
                 }
             }
             return now.AddMinutes(5);
@@ -676,7 +680,7 @@ namespace GeminiBenefitTool
                     {
                         MessageBox.Show(this,
                             "当前华硕 API 网关公共调用池处于 HTTP 429 滑动窗口限流期。\n\n" +
-                            "建议直接点击右侧「⚡ 自动蹲点 (:05/:35)」按钮，工具将在后台静默等待配额窗口刷新（每半小时 :05/:35 及 5 分钟整点）自动为您抢取 Token 并完成兑换！",
+                            "建议直接点击右侧「⚡ 自动蹲点 (:05/:35)」按钮，工具将在 :05/:35 前后 65 秒窗口分段试探并每 5 分钟错峰巡检（0 请求静默等待），为您抢取 Token 并完成兑换！",
                             "HTTP 429 网关限流快退",
                             MessageBoxButton.OK,
                             MessageBoxImage.Warning);
