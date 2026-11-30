@@ -451,7 +451,7 @@ namespace GeminiBenefitTool
             var ct = _snipeCts.Token;
             AutoSnipeBtn.Content = "⏹ 停止蹲点";
 
-            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时覆盖 :05/:35 前后 65s 窗口 + 每 5 分钟错峰兜底巡检；拿到 300s 真 JWT 后每 4.2s 冲刺（当前登录账号 CusID 单模式）...");
+            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时 0 请求静默守候，专注加密 :04:56~:06:15 / :34:56~:36:15 主力窗口；拿到 300s 真 JWT 后每 4.2s 冲刺（当前登录账号 CusID 单模式）...");
 
             // Only fire immediately if we already hold a valid 300s JWT (avoid wasting a 429 hit outside the :05/:35 window!)
             if (_currentSession != null && LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket) != null)
@@ -483,7 +483,7 @@ namespace GeminiBenefitTool
                     }
                     else
                     {
-                        // Cover full 65s reset windows around :05/:35 with jitter + gentle 5-min fallback probes (eliminates 1793s 30-min blackout)
+                        // Strictly wait in 0-request silence outside :04:56~:06:15 and :34:56~:36:15 primary quota windows
                         DateTime now = DateTime.Now;
                         DateTime nextSlot = ComputeNextMemberTokenWindow(now, rng);
                         TimeSpan waitSpan = nextSlot - now;
@@ -518,30 +518,28 @@ namespace GeminiBenefitTool
         private static DateTime ComputeNextMemberTokenWindow(DateTime now, Random rng)
         {
             var baseHour = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0);
-            // Wide coverage around :05 and :35 (tolerating clock skew & delayed resets up to +60s) + gentle 5-min mid-cycle checks (like 09:20)
-            var withinHourOffsetsSec = new[]
-            {
-                0 * 60 + 3,
-                4 * 60 + 57, 5 * 60 + 1, 5 * 60 + 6, 5 * 60 + 13, 5 * 60 + 22, 5 * 60 + 34, 5 * 60 + 48, 6 * 60 + 1,
-                10 * 60 + 3, 15 * 60 + 3, 20 * 60 + 3, 25 * 60 + 3, 30 * 60 + 3,
-                34 * 60 + 57, 35 * 60 + 1, 35 * 60 + 6, 35 * 60 + 13, 35 * 60 + 22, 35 * 60 + 34, 35 * 60 + 48, 36 * 60 + 1,
-                40 * 60 + 3, 45 * 60 + 3, 50 * 60 + 3, 55 * 60 + 3
-            };
+            // Focused dense coverage across :04:56~:06:15 and :34:56~:36:15 (no mid-cycle 5-min probes)
+            var baseMinuteOffsets = new[] { 4, 34 };
+            var secFromBaseMinute = new[] { 56, 60, 64, 69, 74, 80, 86, 93, 100, 107, 114, 120, 125, 130, 135 };
 
             for (int hourOffset = 0; hourOffset <= 1; hourOffset++)
             {
                 DateTime hourStart = baseHour.AddHours(hourOffset);
-                foreach (int sec in withinHourOffsetsSec)
+                foreach (int baseMin in baseMinuteOffsets)
                 {
-                    DateTime candidate = hourStart.AddSeconds(sec);
-                    if (candidate > now.AddSeconds(1.5))
+                    DateTime winBase = hourStart.AddMinutes(baseMin);
+                    foreach (int deltaSec in secFromBaseMinute)
                     {
-                        // Add 200~1800ms jitter to avoid multi-client thundering herd at exact .500ms
-                        return candidate.AddMilliseconds(rng.Next(200, 1800));
+                        DateTime candidate = winBase.AddSeconds(deltaSec);
+                        if (candidate > now.AddSeconds(1.2))
+                        {
+                            // Add 200~1200ms jitter to avoid multi-client thundering herd
+                            return candidate.AddMilliseconds(rng.Next(200, 1200));
+                        }
                     }
                 }
             }
-            return now.AddMinutes(5);
+            return baseHour.AddHours(1).AddMinutes(4).AddSeconds(56).AddMilliseconds(rng.Next(200, 1200));
         }
 
         private async Task<bool> ExecuteRedeemCoreAsync(bool silentOn429)
@@ -680,7 +678,7 @@ namespace GeminiBenefitTool
                     {
                         MessageBox.Show(this,
                             "当前华硕 API 网关公共调用池处于 HTTP 429 滑动窗口限流期。\n\n" +
-                            "建议直接点击右侧「⚡ 自动蹲点 (:05/:35)」按钮，工具将在 :05/:35 前后 65 秒窗口分段试探并每 5 分钟错峰巡检（0 请求静默等待），为您抢取 Token 并完成兑换！",
+                            "建议直接点击右侧「⚡ 自动蹲点 (:05/:35)」按钮，工具将在非窗口期保持 0 请求静默等待，并于 :04:56~:06:15 与 :34:56~:36:15 主力窗口加密分段抢取 Token 后自动完成兑换！",
                             "HTTP 429 网关限流快退",
                             MessageBoxButton.OK,
                             MessageBoxImage.Warning);
