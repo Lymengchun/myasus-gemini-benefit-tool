@@ -24,6 +24,8 @@ namespace GeminiBenefitTool
         private readonly Dictionary<string, JObject> _snProductInfoCache = new Dictionary<string, JObject>(StringComparer.OrdinalIgnoreCase);
         private string _detectedEventKey = "Gemini_AI_Pro";
         private string _lastCheckedSn = string.Empty;
+        private int _lastCheckedRedeemState = 0;
+        private bool _last429WasBackendSlidingWindow = false;
         private readonly DispatcherTimer _statusTimer;
         private System.Threading.CancellationTokenSource _snipeCts;
         private bool _isUiInitialized;
@@ -191,6 +193,7 @@ namespace GeminiBenefitTool
             string curSn = (SnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
             if (!string.Equals(curSn, _lastCheckedSn, StringComparison.OrdinalIgnoreCase))
             {
+                _lastCheckedRedeemState = 0;
                 ModelTextBox.Text = string.Empty;
                 ResolvedOwnerHint.Text = "关联机型/注册状态将在查询后自动同步";
                 SetEligibilityBadge("待查询", Color.FromRgb(30, 41, 59), Color.FromRgb(148, 163, 184));
@@ -201,13 +204,18 @@ namespace GeminiBenefitTool
         private void CnTextBox_TextChanged(object sender, TextChangedEventArgs e)
         {
             if (!_isUiInitialized) return;
-            ClearRedeemUrlDisplay();
+            // Preserve already-extracted historical link if current SN is RedeemState=2
+            if (_lastCheckedRedeemState != 2)
+            {
+                ClearRedeemUrlDisplay();
+            }
         }
 
         private async void CheckEligibilityBtn_Click(object sender, RoutedEventArgs e)
         {
             string cleanSn = (SnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
             _lastCheckedSn = cleanSn;
+            _lastCheckedRedeemState = 0;
             SnTextBox.Text = cleanSn;
             ClearRedeemUrlDisplay();
 
@@ -262,6 +270,7 @@ namespace GeminiBenefitTool
                 {
                     _detectedEventKey = geminiNode["EventKey"]?.ToString() ?? "Gemini_AI_Pro";
                     int redeemState = geminiNode["RedeemState"]?.Value<int>() ?? 0;
+                    _lastCheckedRedeemState = redeemState;
                     bool needCn = geminiNode["NeedCheckNumber"]?.Value<bool>() ?? true;
                     string startTime = geminiNode["StartTime"]?.ToString() ?? "";
                     string endTime = geminiNode["EndTime"]?.ToString() ?? "";
@@ -272,6 +281,7 @@ namespace GeminiBenefitTool
                         RedeemUrlBox.Text = existingUrl;
                         CopyUrlBtn.IsEnabled = true;
                         OpenBrowserBtn.IsEnabled = true;
+                        BackupRedeemedLinkIfNew(cleanSn, model, existingUrl);
                     }
                     else
                     {
@@ -290,7 +300,23 @@ namespace GeminiBenefitTool
                         SetEligibilityBadge("已领取 (State=2)", Color.FromRgb(120, 53, 15), Color.FromRgb(253, 230, 138));
                         ActivitySummaryText.Text =
                             $"检测到 [{_detectedEventKey}]，状态为已兑换 (RedeemState=2)。" +
-                            (!string.IsNullOrWhiteSpace(existingUrl) ? $"\n已自动提取历史兑换链接至下方文本框！" : $" 有效期: {startTime} ~ {endTime}");
+                            (!string.IsNullOrWhiteSpace(existingUrl) ? $"\n已自动提取历史兑换链接至下方文本框（并已备份至 data\\redeemed_links.txt）！" : $" 有效期: {startTime} ~ {endTime}");
+                        if (!string.IsNullOrWhiteSpace(existingUrl))
+                        {
+                            AppendLog($"🎉 该设备为已兑换状态 (RedeemState=2)，已直接免 Token 提取专属链接并备份至 data\\redeemed_links.txt！");
+                        }
+                    }
+                    else if (redeemState == 3)
+                    {
+                        SetEligibilityBadge("复核中 (State=3)", Color.FromRgb(120, 53, 15), Color.FromRgb(253, 230, 138));
+                        ActivitySummaryText.Text =
+                            $"检测到 [{_detectedEventKey}]，当前处于 24 小时资格复核中 (RedeemState=3, MANUAL_REVIEW)。\n请勿对此设备重复提交兑换，静待复核后用第一步免登录查券即可。";
+                    }
+                    else if (redeemState == 4)
+                    {
+                        SetEligibilityBadge("已拒绝 (State=4)", Color.FromRgb(127, 29, 29), Color.FromRgb(252, 165, 165));
+                        ActivitySummaryText.Text =
+                            $"检测到 [{_detectedEventKey}]，当前设备已被判定不符合兑换资格 (RedeemState=4, REJECTED)。请勿继续提交以免空耗账号限流额度。";
                     }
                     else
                     {
@@ -423,8 +449,9 @@ namespace GeminiBenefitTool
         {
             if (_snipeCts != null)
             {
-                _snipeCts.Cancel();
+                var oldCts = _snipeCts;
                 _snipeCts = null;
+                oldCts.Cancel();
                 AutoSnipeBtn.Content = "⚡ 自动蹲点 (:05/:35)";
                 SetBusyState(false);
                 AppendLog("已手动停止自动蹲点抢兑。");
@@ -435,6 +462,25 @@ namespace GeminiBenefitTool
             string cleanCn = (CnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
             SnTextBox.Text = cleanSn;
             CnTextBox.Text = cleanCn;
+
+            if (string.Equals(cleanSn, _lastCheckedSn, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_lastCheckedRedeemState == 2 && !string.IsNullOrWhiteSpace(RedeemUrlBox.Text))
+                {
+                    MessageBox.Show(this, "该设备已是「已领取 (RedeemState=2)」状态，专属激活链接已直接提取在下方文本框中，无需再蹲点请求兑换接口！", "已提取历史链接", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                if (_lastCheckedRedeemState == 3)
+                {
+                    MessageBox.Show(this, "该设备当前处于「24 小时资格复核中 (RedeemState=3)」，请勿重复发起兑换请求（避免触发风控拒单），稍后用第一步免登录查券即可。", "资格复核中", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                if (_lastCheckedRedeemState == 4)
+                {
+                    MessageBox.Show(this, "该设备已被服务端判定为「不符合兑换资格 (RedeemState=4)」，继续蹲点只会白白耗尽当前账号的后端限流额度，请更换其他 RedeemState=1 的序列号。", "设备不符合资格", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+            }
 
             if (cleanSn.Length < 10 || string.IsNullOrWhiteSpace(cleanCn))
             {
@@ -447,20 +493,25 @@ namespace GeminiBenefitTool
                 return;
             }
 
-            _snipeCts = new System.Threading.CancellationTokenSource();
-            var ct = _snipeCts.Token;
+            var myCts = new System.Threading.CancellationTokenSource();
+            _snipeCts = myCts;
+            var ct = myCts.Token;
+            _last429WasBackendSlidingWindow = false;
             AutoSnipeBtn.Content = "⏹ 停止蹲点";
 
-            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时 0 请求静默守候，专注加密 :04:56~:06:15 / :34:56~:36:15 主力窗口；拿到 300s 真 JWT 后每 4.2s 冲刺（当前登录账号 CusID 单模式）...");
+            AppendLog("⚡ 已开启自动蹲点抢兑：无 JWT 时 0 请求静默守候，专注加密 :04:56~:06:15 / :34:56~:36:15 主力窗口；拿到 300s 真 JWT 后每 4.2s 冲刺（若遇后端 Too many requests 自动冷却 35s）...");
 
             // Only fire immediately if we already hold a valid 300s JWT (avoid wasting a 429 hit outside the :05/:35 window!)
             if (_currentSession != null && LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket) != null)
             {
                 bool done = await ExecuteRedeemCoreAsync(silentOn429: true);
-                if (done)
+                if (done || ct.IsCancellationRequested || !ReferenceEquals(_snipeCts, myCts))
                 {
-                    _snipeCts = null;
-                    AutoSnipeBtn.Content = "⚡ 自动蹲点 (:05/:35)";
+                    if (ReferenceEquals(_snipeCts, myCts))
+                    {
+                        _snipeCts = null;
+                        AutoSnipeBtn.Content = "⚡ 自动蹲点 (:05/:35)";
+                    }
                     return;
                 }
             }
@@ -468,7 +519,7 @@ namespace GeminiBenefitTool
             try
             {
                 var rng = new Random();
-                while (!ct.IsCancellationRequested)
+                while (!ct.IsCancellationRequested && ReferenceEquals(_snipeCts, myCts))
                 {
                     // Check if we currently hold a live, non-expired 300s MemberToken JWT
                     bool hasLiveJwt = _currentSession != null &&
@@ -476,10 +527,21 @@ namespace GeminiBenefitTool
 
                     if (hasLiveJwt)
                     {
-                        // Proven optimal cadence from 06:07 live test: 4.2s single-mode interval pierces 429 cleanly without triggering per-IP "Too many requests"
-                        int sprintMs = 4000 + rng.Next(0, 600);
-                        AppendLog($"[JWT 有效期内冲刺] {sprintMs / 1000.0:F1} 秒后继续请求 CommonRedeem...");
-                        await Task.Delay(sprintMs, ct);
+                        if (_last429WasBackendSlidingWindow)
+                        {
+                            // Second-layer ASP.NET Core microservice sliding-window rate limit ("Too many requests."):
+                            // Must pause ~35-40s to let backend sliding window reset instead of hammering every 4.2s and extending penalty!
+                            int coolMs = 35000 + rng.Next(0, 5000);
+                            AppendLog($"[后端微服务滑动限流冷却] 检测到 Too many requests，静默冷却 {coolMs / 1000.0:F0} 秒待后端计数清零后再请求 CommonRedeem...");
+                            await Task.Delay(coolMs, ct);
+                        }
+                        else
+                        {
+                            // First-layer gateway rate limit ("Rate limit exceeded"): 4.2s cadence pierces gateway token bucket
+                            int sprintMs = 4000 + rng.Next(0, 600);
+                            AppendLog($"[JWT 有效期内冲刺] {sprintMs / 1000.0:F1} 秒后继续请求 CommonRedeem...");
+                            await Task.Delay(sprintMs, ct);
+                        }
                     }
                     else
                     {
@@ -494,7 +556,7 @@ namespace GeminiBenefitTool
                         }
                     }
 
-                    if (ct.IsCancellationRequested) break;
+                    if (ct.IsCancellationRequested || !ReferenceEquals(_snipeCts, myCts)) break;
 
                     bool ok = await ExecuteRedeemCoreAsync(silentOn429: true);
                     if (ok)
@@ -509,9 +571,12 @@ namespace GeminiBenefitTool
             }
             finally
             {
-                _snipeCts = null;
-                AutoSnipeBtn.Content = "⚡ 自动蹲点 (:05/:35)";
-                SetBusyState(false);
+                if (ReferenceEquals(_snipeCts, myCts))
+                {
+                    _snipeCts = null;
+                    AutoSnipeBtn.Content = "⚡ 自动蹲点 (:05/:35)";
+                    SetBusyState(false);
+                }
             }
         }
 
@@ -542,6 +607,21 @@ namespace GeminiBenefitTool
             return baseHour.AddHours(1).AddMinutes(4).AddSeconds(56).AddMilliseconds(rng.Next(200, 1200));
         }
 
+        private void BackupRedeemedLinkIfNew(string cleanSn, string model, string redeemCodeUrl)
+        {
+            if (string.IsNullOrWhiteSpace(redeemCodeUrl)) return;
+            try
+            {
+                string saveFile = System.IO.Path.Combine(StandaloneRuntime.GetDataDir(), "redeemed_links.txt");
+                string existing = System.IO.File.Exists(saveFile) ? System.IO.File.ReadAllText(saveFile) : string.Empty;
+                if (existing.IndexOf(redeemCodeUrl, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    System.IO.File.AppendAllText(saveFile, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] SN={cleanSn} | Model={model} | URL={redeemCodeUrl}{Environment.NewLine}");
+                }
+            }
+            catch { }
+        }
+
         private async Task<bool> ExecuteRedeemCoreAsync(bool silentOn429)
         {
             string cleanSn = (SnTextBox.Text ?? string.Empty).Trim().ToUpperInvariant();
@@ -549,32 +629,29 @@ namespace GeminiBenefitTool
             SnTextBox.Text = cleanSn;
             CnTextBox.Text = cleanCn;
 
-            if (cleanSn.Length < 10)
-            {
-                if (!silentOn429) MessageBox.Show(this, "请先填写有效的设备序列号 (SN)。", "参数提示", MessageBoxButton.OK, MessageBoxImage.Information);
-                return false;
-            }
-            if (string.IsNullOrWhiteSpace(cleanCn))
-            {
-                if (!silentOn429) MessageBox.Show(this, "请填写机身底壳标签上的 4 位校验码 (CN)。", "参数提示", MessageBoxButton.OK, MessageBoxImage.Information);
-                return false;
-            }
             if (_currentSession == null || string.IsNullOrWhiteSpace(_currentSession.Ticket))
             {
                 if (!silentOn429) MessageBox.Show(this, "请先在第二步完成一次华硕官方账号登录。", "未登录提示", MessageBoxButton.OK, MessageBoxImage.Information);
                 return false;
             }
 
+            if (!silentOn429)
+            {
+                if (cleanSn.Length < 10)
+                {
+                    MessageBox.Show(this, "请先填写有效的设备序列号 (SN)。", "参数提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return false;
+                }
+                if (string.IsNullOrWhiteSpace(cleanCn))
+                {
+                    MessageBox.Show(this, "请填写机身底壳标签上的 4 位校验码 (CN)。", "参数提示", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return false;
+                }
+            }
+
             SetBusyState(true);
             try
             {
-                string model = await ResolveDeviceModelAsync(cleanSn, ModelTextBox.Text);
-                if (string.IsNullOrWhiteSpace(model))
-                {
-                    if (!silentOn429) MessageBox.Show(this, "未能识别设备标准机型，请在「标准机型」栏手动输入机型名称。", "缺少机型", MessageBoxButton.OK, MessageBoxImage.Warning);
-                    return false;
-                }
-
                 // Populate LoginData context: A/B live test at 06:07:08 vs 06:07:14 proved CusID MUST be session's own CusId
                 // (Passing productCusId causes immediate Result=99 and wastes rate-limit quota!)
                 var loginData = LoginData.GetInstance();
@@ -586,7 +663,8 @@ namespace GeminiBenefitTool
                 }
                 loginData.userData.Email = _currentSession.Email ?? string.Empty;
 
-                // Step A: Reuse live 300s DPAPI cached MemberToken or perform single-shot fetch
+                // Step A: Reuse live 300s DPAPI cached MemberToken or perform single-shot fetch FIRST
+                // (Fetching MemberToken only needs Ticket — never skip the :05/:35 Token window even if user is editing SN/CN!)
                 string memberToken = null;
                 var cached = LocalSecureStore.LoadValidMemberToken(_currentSession.Ticket);
                 if (cached != null)
@@ -611,9 +689,24 @@ namespace GeminiBenefitTool
 
                     LocalSecureStore.SaveMemberToken(memberToken, _currentSession.Ticket, fallbackTtlSeconds: 285);
                     RefreshSessionAndTokenUi();
+                    _last429WasBackendSlidingWindow = false;
                     var jwtExp = LocalSecureStore.TryExtractJwtExpiryUtc(memberToken);
                     string expHint = jwtExp.HasValue ? jwtExp.Value.ToLocalTime().ToString("HH:mm:ss") : "约 5 分钟内";
                     AppendLog($"成功获取 MemberToken JWT 并已加密缓存至磁盘（服务端真实有效期至 {expHint}）。");
+                }
+
+                if (cleanSn.Length < 10 || string.IsNullOrWhiteSpace(cleanCn))
+                {
+                    AppendLog("⚠️ MemberToken 已就绪，但当前序列号 (SN) 或 4 位校验码 (CN) 为空，已暂停自动提交；请补全 SN/CN 后直接点击「③ 提交兑换」。");
+                    return true;
+                }
+
+                string model = await ResolveDeviceModelAsync(cleanSn, ModelTextBox.Text);
+                if (string.IsNullOrWhiteSpace(model))
+                {
+                    AppendLog("⚠️ MemberToken 已就绪，但未能识别设备标准机型，请在「标准机型」栏填入机型后点击「③ 提交兑换」。");
+                    if (!silentOn429) MessageBox.Show(this, "未能识别设备标准机型，请在「标准机型」栏手动输入机型名称。", "缺少机型", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return true;
                 }
 
                 // Step B: Single-shot CommonRedeem with session's own CusID (zero wasted retries on Result=99)
@@ -622,24 +715,24 @@ namespace GeminiBenefitTool
 
                 AppendLog($"正在提交兑换请求 QueryCommonRedeem (Model={model}, SN={MaskSn(cleanSn)}, CN=****, Event={targetEventKey})...");
                 JObject redeemResp = await ApiUtils.QueryCommonRedeem(model, cleanSn, targetEventKey, cleanCn);
+                _last429WasBackendSlidingWindow = false;
                 AppendLog("服务端解密原始响应: " + (redeemResp != null ? redeemResp.ToString(Newtonsoft.Json.Formatting.None) : "null"));
 
                 int result = redeemResp?["Result"]?.Value<int>() ?? -999;
+                int respRedeemState = redeemResp?["RedeemState"]?.Value<int>() ?? 0;
                 string redeemCodeUrl = redeemResp?["RedeemCode"]?.ToString() ?? string.Empty;
                 string errText = redeemResp?["Exception"]?.ToString() ?? string.Empty;
 
                 if (result == 1 && !string.IsNullOrWhiteSpace(redeemCodeUrl))
                 {
+                    _lastCheckedSn = cleanSn;
+                    _lastCheckedRedeemState = 2;
+                    SetEligibilityBadge("已领取 (State=2)", Color.FromRgb(120, 53, 15), Color.FromRgb(253, 230, 138));
                     RedeemUrlBox.Text = redeemCodeUrl;
                     CopyUrlBtn.IsEnabled = true;
                     OpenBrowserBtn.IsEnabled = true;
 
-                    try
-                    {
-                        string saveFile = System.IO.Path.Combine(StandaloneRuntime.GetDataDir(), "redeemed_links.txt");
-                        System.IO.File.AppendAllText(saveFile, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] SN={cleanSn} | Model={model} | URL={redeemCodeUrl}{Environment.NewLine}");
-                    }
-                    catch { }
+                    BackupRedeemedLinkIfNew(cleanSn, model, redeemCodeUrl);
 
                     AppendLog("🎉 兑换成功！已收到专属 Google One 活动链接，并已自动备份至 data\\redeemed_links.txt。");
 
@@ -653,14 +746,27 @@ namespace GeminiBenefitTool
                     }
                     return true;
                 }
+                else if (result == 1 && respRedeemState == 3)
+                {
+                    _lastCheckedSn = cleanSn;
+                    _lastCheckedRedeemState = 3;
+                    SetEligibilityBadge("复核中 (State=3)", Color.FromRgb(120, 53, 15), Color.FromRgb(253, 230, 138));
+                    string reviewMsg = "校验码 (CN) 核验已通过，华硕后端已受理本次请求并将其转入「24 小时资格复核队列 (RedeemState=3, MANUAL_REVIEW)」，请稍后通过第一步免登录秒查查看发码结果。";
+                    AppendLog($"兑换请求已受理并进入官方 24 小时资格复核 (Result=1, RedeemState=3)。");
+                    if (!silentOn429)
+                    {
+                        MessageBox.Show(this, reviewMsg, "已进入 24 小时资格复核", MessageBoxButton.OK, MessageBoxImage.Information);
+                    }
+                    return true;
+                }
                 else
                 {
                     string hint = MapRedeemResultHint(result);
-                    AppendLog($"兑换接口返回 Result={result} ({hint}) | Exception={errText}");
+                    AppendLog($"兑换接口返回 Result={result} ({hint}) | RedeemState={respRedeemState} | Exception={errText}");
                     if (!silentOn429)
                     {
                         MessageBox.Show(this,
-                            $"服务端返回状态码: Result = {result}\n说明: {hint}\n详情: {errText}",
+                            $"服务端返回状态码: Result = {result} (RedeemState = {respRedeemState})\n说明: {hint}\n详情: {errText}",
                             "兑换未通过",
                             MessageBoxButton.OK,
                             MessageBoxImage.Warning);
@@ -673,13 +779,23 @@ namespace GeminiBenefitTool
                 bool is429 = ex.Message != null && ex.Message.Contains("429");
                 if (is429)
                 {
-                    AppendLog("网关限流提示（1 秒单次快退）: " + ex.Message);
+                    bool isBackendTooMany = ex.Message.IndexOf("Too many requests", StringComparison.OrdinalIgnoreCase) >= 0;
+                    _last429WasBackendSlidingWindow = isBackendTooMany;
+                    if (isBackendTooMany)
+                    {
+                        AppendLog("后端微服务滑动限流提示（Too many requests，自动切入 35s 冷却退避防止无限续期）: " + ex.Message);
+                    }
+                    else
+                    {
+                        AppendLog("网关限流提示（1 秒单次快退）: " + ex.Message);
+                    }
                     if (!silentOn429)
                     {
                         MessageBox.Show(this,
-                            "当前华硕 API 网关公共调用池处于 HTTP 429 滑动窗口限流期。\n\n" +
-                            "建议直接点击右侧「⚡ 自动蹲点 (:05/:35)」按钮，工具将在非窗口期保持 0 请求静默等待，并于 :04:56~:06:15 与 :34:56~:36:15 主力窗口加密分段抢取 Token 后自动完成兑换！",
-                            "HTTP 429 网关限流快退",
+                            isBackendTooMany
+                                ? "当前请求已穿过第一层网关，但触发了华硕后端业务微服务的账号/IP 滑动窗口频率保护 (HTTP 429: Too many requests.)。\n\n请暂停连续点击，或开启「⚡ 自动蹲点」由工具自动冷却 35~40 秒待后端滑动窗口清零后重试！"
+                                : "当前华硕 API 网关公共调用池处于 HTTP 429 滑动窗口限流期。\n\n建议直接点击右侧「⚡ 自动蹲点 (:05/:35)」按钮，工具将在非窗口期保持 0 请求静默等待，并于 :04:56~:06:15 与 :34:56~:36:15 主力窗口加密分段抢取 Token 后自动完成兑换！",
+                            "HTTP 429 限流保护",
                             MessageBoxButton.OK,
                             MessageBoxImage.Warning);
                     }
